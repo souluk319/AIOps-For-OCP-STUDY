@@ -8,6 +8,10 @@ Local source workspace for the KOMSCO OpenShift AI assistant.
 komsco-ai-console-plugin/
   OpenShift Console Dynamic Plugin based on console-plugin-template release-4.20.
 
+komsco-ai-portal/
+  Standalone React SPA portal. It is frontend-only and connects to a separate
+  Gateway/BFF through `/v1/*` APIs.
+
 komsco-ai-gateway/
   FastAPI gateway/BFF for UserToken forwarding and OpenShift Lightspeed
   streaming.
@@ -44,6 +48,18 @@ In another terminal:
 ```bash
 task fe:dev
 ```
+
+Standalone SPA portal:
+
+```bash
+task portal:dev
+```
+
+`task portal:dev` starts `komsco-ai-portal` with Vite. The SPA is independent
+from the OpenShift Console plugin and proxies `/v1/*` to the local gateway on
+`http://127.0.0.1:18080` by default. Override with `AIOPS_GATEWAY_ORIGIN` when
+the separated backend runs elsewhere. If the backend is unavailable, the portal
+renders reviewable demo data.
 
 `task be:dev` port-forwards
 `openshift-lightspeed/lightspeed-app-server:8443` to `127.0.0.1:18443` and

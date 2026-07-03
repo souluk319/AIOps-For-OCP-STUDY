@@ -2511,12 +2511,110 @@ def test_build_cluster_summary_returns_real_operational_counts() -> None:
             },
         ]
     }
+    pods_payload = {
+        "items": [
+            {
+                "metadata": {"name": "api-1", "namespace": "apps"},
+                "status": {
+                    "phase": "Running",
+                    "containerStatuses": [
+                        {"name": "api", "ready": True, "restartCount": 1}
+                    ],
+                },
+            },
+            {
+                "metadata": {"name": "api-2", "namespace": "apps"},
+                "status": {
+                    "phase": "Pending",
+                    "containerStatuses": [
+                        {"name": "api", "ready": False, "restartCount": 0}
+                    ],
+                },
+            },
+        ]
+    }
+    deployments_payload = {
+        "items": [
+            {
+                "metadata": {"name": "api", "namespace": "apps", "generation": 3},
+                "spec": {"replicas": 2},
+                "status": {
+                    "availableReplicas": 1,
+                    "observedGeneration": 3,
+                    "readyReplicas": 1,
+                    "replicas": 2,
+                    "unavailableReplicas": 1,
+                    "updatedReplicas": 1,
+                },
+            }
+        ]
+    }
+    replicasets_payload = {
+        "items": [
+            {
+                "metadata": {"name": "api-abc", "namespace": "apps"},
+                "spec": {"replicas": 2},
+                "status": {"availableReplicas": 1, "readyReplicas": 1, "replicas": 2},
+            }
+        ]
+    }
+    daemonsets_payload = {
+        "items": [
+            {
+                "metadata": {"name": "node-agent", "namespace": "ops"},
+                "status": {
+                    "desiredNumberScheduled": 1,
+                    "numberAvailable": 1,
+                    "numberReady": 1,
+                    "numberUnavailable": 0,
+                },
+            }
+        ]
+    }
+    statefulsets_payload = {"items": []}
+    services_payload = {"items": [{"metadata": {"name": "api", "namespace": "apps"}}]}
+    routes_payload = {
+        "items": [
+            {
+                "metadata": {"name": "api", "namespace": "apps"},
+                "status": {
+                    "ingress": [
+                        {
+                            "conditions": [
+                                {"type": "Admitted", "status": "True"}
+                            ]
+                        }
+                    ]
+                },
+            }
+        ]
+    }
+    pvcs_payload = {
+        "items": [
+            {"metadata": {"name": "data", "namespace": "apps"}, "status": {"phase": "Bound"}}
+        ]
+    }
+    namespaces_payload = {
+        "items": [
+            {"metadata": {"name": "apps"}, "status": {"phase": "Active"}},
+            {"metadata": {"name": "old"}, "status": {"phase": "Terminating"}},
+        ]
+    }
 
     summary = build_cluster_summary(
         nodes_payload,
         node_metrics_payload,
         cluster_version_payload,
         cluster_operators_payload,
+        pods_payload,
+        deployments_payload,
+        replicasets_payload,
+        daemonsets_payload,
+        statefulsets_payload,
+        services_payload,
+        routes_payload,
+        pvcs_payload,
+        namespaces_payload,
     )
 
     assert summary["nodes"]["total"] == 1
@@ -2525,8 +2623,106 @@ def test_build_cluster_summary_returns_real_operational_counts() -> None:
     assert summary["operators"]["degraded"] == 1
     assert summary["operators"]["issues"][0]["name"] == "marketplace"
     assert summary["version"]["updateAvailable"] is True
+    assert summary["version"]["availableUpdates"] == ["4.20.24"]
     assert summary["version"]["upgradeable"] is False
+    assert summary["resources"]["total"] == 10
+    assert summary["resources"]["issues"] == 4
+    assert summary["resources"]["items"][0]["id"] == "pods"
+    assert summary["resources"]["items"][0]["total"] == 2
+    assert summary["resources"]["items"][0]["issues"] == 1
+    assert summary["resources"]["items"][1]["id"] == "deployments"
+    assert summary["resources"]["items"][1]["score"] == "0/1"
+    assert summary["resources"]["items"][7]["id"] == "persistentvolumeclaims"
+    assert summary["aiopsWorkloads"]["total"] == 0
     assert summary["healthScore"] < 100
+
+
+def test_build_cluster_summary_detects_aiops_workloads() -> None:
+    deployments_payload = {
+        "items": [
+            {
+                "metadata": {
+                    "creationTimestamp": "2026-07-02T10:06:26Z",
+                    "generation": 2,
+                    "labels": {"app": "komsco-ai-gateway"},
+                    "name": "komsco-ai-gateway",
+                    "namespace": "cywell-aiops",
+                },
+                "spec": {"replicas": 1},
+                "status": {
+                    "availableReplicas": 1,
+                    "observedGeneration": 2,
+                    "readyReplicas": 1,
+                    "replicas": 1,
+                    "updatedReplicas": 1,
+                },
+            },
+            {
+                "metadata": {
+                    "labels": {"app": "istio-ingressgateway"},
+                    "name": "istio-ingressgateway",
+                    "namespace": "istio-system",
+                },
+                "spec": {"replicas": 1},
+                "status": {"availableReplicas": 1, "readyReplicas": 1, "replicas": 1},
+            },
+        ]
+    }
+    daemonsets_payload = {
+        "items": [
+            {
+                "metadata": {
+                    "creationTimestamp": "2026-07-02T10:06:26Z",
+                    "labels": {"app": "komsco-ai-host-agent"},
+                    "name": "komsco-ai-host-agent",
+                    "namespace": "cywell-aiops",
+                },
+                "status": {
+                    "desiredNumberScheduled": 2,
+                    "numberAvailable": 1,
+                    "numberReady": 1,
+                    "numberUnavailable": 1,
+                    "updatedNumberScheduled": 2,
+                },
+            },
+            {
+                "metadata": {
+                    "creationTimestamp": "2026-07-02T10:10:00Z",
+                    "labels": {"app": "nvidia-device-plugin-daemonset"},
+                    "name": "nvidia-device-plugin-daemonset",
+                    "namespace": "nvidia-gpu-operator",
+                },
+                "status": {
+                    "desiredNumberScheduled": 2,
+                    "numberAvailable": 2,
+                    "numberReady": 2,
+                    "numberUnavailable": 0,
+                    "updatedNumberScheduled": 2,
+                },
+            },
+        ]
+    }
+
+    summary = build_cluster_summary(
+        {"items": []},
+        None,
+        None,
+        {"items": []},
+        None,
+        deployments_payload,
+        None,
+        daemonsets_payload,
+    )
+
+    assert summary["aiopsWorkloads"]["total"] == 3
+    assert summary["aiopsWorkloads"]["issues"] == 1
+    assert summary["aiopsWorkloads"]["namespaces"] == ["cywell-aiops", "nvidia-gpu-operator"]
+    assert summary["aiopsWorkloads"]["deployments"][0]["name"] == "komsco-ai-gateway"
+    assert summary["aiopsWorkloads"]["deployments"][0]["severity"] == "ok"
+    assert summary["aiopsWorkloads"]["daemonsets"][0]["name"] == "komsco-ai-host-agent"
+    assert summary["aiopsWorkloads"]["daemonsets"][0]["severity"] == "warn"
+    assert summary["aiopsWorkloads"]["daemonsets"][1]["name"] == "nvidia-device-plugin-daemonset"
+    assert summary["aiopsWorkloads"]["daemonsets"][1]["severity"] == "ok"
 
 
 def test_split_plain_text_events_extracts_tool_lines() -> None:
@@ -2762,6 +2958,140 @@ def test_aiops_status_api_exposes_runtime_capabilities_and_recent_records() -> N
         assert "Bearer" not in json.dumps(payload)
 
     asyncio.run(run())
+
+
+def test_aiops_events_api_merges_kubernetes_events_pod_signals_and_records(monkeypatch) -> None:
+    AUDIT_RECORDS.clear()
+    DIAGNOSTIC_REQUESTS.clear()
+    ACTION_PROPOSALS.clear()
+    SEALED_ACTION_PLANS.clear()
+    APPROVAL_DECISIONS.clear()
+    EXECUTION_RECORDS.clear()
+    subject = safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+    AUDIT_RECORDS["audit-feed"] = {
+        "schemaVersion": "v1",
+        "action": "chat_request_accepted",
+        "auditId": "audit-feed",
+        "incidentId": "incident-feed",
+        "policy": {"decision": "allow_read_only_evidence"},
+        "requestId": "request-feed",
+        "runId": "run-feed",
+        "subject": subject,
+        "target": {"namespace": "komsco-ai-dev", "kind": "Pod", "name": "api-crash"},
+        "timestamp": "2026-06-21T00:03:00Z",
+    }
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return subject
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_fetch_ocp_json(_client, path: str, _authorization: str, **_kwargs):
+        if path == "/api/v1/events?limit=500":
+            return {
+                "items": [
+                    {
+                        "metadata": {
+                            "name": "api-crash.177",
+                            "namespace": "komsco-ai-dev",
+                            "uid": "event-uid-1",
+                        },
+                        "involvedObject": {
+                            "kind": "Pod",
+                            "name": "api-crash",
+                            "namespace": "komsco-ai-dev",
+                        },
+                        "lastTimestamp": "2026-06-21T00:02:30Z",
+                        "message": "Back-off restarting failed container api in pod api-crash",
+                        "reason": "BackOff",
+                        "type": "Warning",
+                    }
+                ]
+            }
+        if path == "/api/v1/pods":
+            return {
+                "items": [
+                    {
+                        "metadata": {
+                            "creationTimestamp": "2026-06-21T00:01:00Z",
+                            "name": "api-crash",
+                            "namespace": "komsco-ai-dev",
+                        },
+                        "status": {
+                            "containerStatuses": [
+                                {
+                                    "lastState": {
+                                        "terminated": {
+                                            "exitCode": 1,
+                                            "finishedAt": "2026-06-21T00:00:55Z",
+                                            "reason": "Error",
+                                        }
+                                    },
+                                    "name": "api",
+                                    "ready": False,
+                                    "restartCount": 8,
+                                    "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                                }
+                            ],
+                            "phase": "Running",
+                        },
+                    },
+                    {
+                        "metadata": {
+                            "creationTimestamp": "2026-06-21T00:00:00Z",
+                            "name": "api-ok",
+                            "namespace": "komsco-ai-dev",
+                        },
+                        "status": {
+                            "containerStatuses": [
+                                {"name": "api", "ready": True, "restartCount": 0, "state": {"running": {}}}
+                            ],
+                            "phase": "Running",
+                        },
+                    },
+                ]
+            }
+        raise AssertionError(f"unexpected OpenShift path: {path}")
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json", fake_fetch_ocp_json)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get(
+                "/v1/aiops/events?limit=20",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["kind"] == "AIOpsEventFeed"
+        assert payload["spec"]["pollIntervalSeconds"] == 30
+        assert {"AIOps Gateway", "Kubernetes Event", "Pod status"}.issubset(set(payload["spec"]["sources"]))
+        items = payload["spec"]["items"]
+        assert any(item["source"] == "Kubernetes Event" and "BackOff" in item["title"] for item in items)
+        assert any(item["source"] == "Pod status" and item["severity"] == "risk" for item in items)
+        assert any(item["source"] == "AIOps Gateway" and item["title"] == "chat_request_accepted" for item in items)
+        assert "Bearer" not in json.dumps(payload)
+
+    try:
+        asyncio.run(run())
+    finally:
+        AUDIT_RECORDS.clear()
+        DIAGNOSTIC_REQUESTS.clear()
+        ACTION_PROPOSALS.clear()
+        SEALED_ACTION_PLANS.clear()
+        APPROVAL_DECISIONS.clear()
+        EXECUTION_RECORDS.clear()
 
 
 def test_diagnostic_request_digest_uses_request_projection_without_target_hardcoding() -> None:

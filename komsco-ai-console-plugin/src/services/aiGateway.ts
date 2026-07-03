@@ -64,9 +64,26 @@ export type ClusterSummary = {
       upgradeable?: string;
     }>;
   };
+  resources?: {
+    issues: number;
+    items: Array<{
+      detail: string;
+      id: string;
+      issues: number;
+      kind: string;
+      name: string;
+      ready: number | string;
+      score: string;
+      severity: 'ok' | 'warn' | 'risk';
+      total: number;
+    }>;
+    total: number;
+  };
   updatedAt: string;
   version: {
+    availableUpdates?: string[];
     channel?: string;
+    conditionalUpdates?: string[];
     updateAvailable: boolean;
     upgradeable?: boolean | null;
     upgradeableMessage?: string;
