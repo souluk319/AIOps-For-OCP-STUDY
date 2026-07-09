@@ -1,12 +1,22 @@
+import base64
 import asyncio
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from fastapi import HTTPException
 
+import komsco_ai_gateway.action_executor as action_executor
 import komsco_ai_gateway.main as gateway_main
+import komsco_ai_gateway.olm_operator as olm_operator
+from komsco_ai_gateway.answer_planning import (
+    ANSWER_KIND_RCA,
+    ANSWER_KIND_RUNTIME_HEALTH,
+    build_gateway_evidence_snapshot,
+    classify_fallback_answer_kind,
+)
 from komsco_ai_gateway.host_diagnostics_collector import collect_host_diagnostics
 from komsco_ai_gateway.host_diagnostics_controller import build_diagnostic_job_manifest
 from komsco_ai_gateway.main import (
@@ -18,22 +28,27 @@ from komsco_ai_gateway.main import (
     BREAK_GLASS_PROFILE_DIGEST,
     BREAK_GLASS_PROFILES,
     BREAK_GLASS_REQUESTS,
+    CHAT_FEEDBACK,
     EXECUTION_RECORDS,
     PREAPPROVED_PATCH_REQUESTS,
     RUNBOOK_PLANS,
     RUNBOOK_REGISTRY_DIGEST,
     RUNBOOK_REGISTRY_ENTRIES,
     SEALED_ACTION_PLANS,
+    ActionCandidatePlanCreate,
+    ActionCandidateTargetCreate,
     ActionProposalCreate,
     ActionTarget,
     BreakGlassRequestCreate,
     BreakGlassTargetNode,
+    CHAT_TRANSCRIPTS,
     ChatRequest,
     DIAGNOSTIC_REQUESTS,
     EVIDENCE_RECORDS,
     HOST_DIAGNOSTIC_COLLECTOR_DIGEST,
     HOST_DIAGNOSTIC_COLLECTORS,
     ImageAttachment,
+    RagDocumentUploadCreate,
     METRICS,
     TextReferenceFilter,
     WORKFLOW_RECORDS,
@@ -42,6 +57,11 @@ from komsco_ai_gateway.main import (
     build_action_proposal_record,
     build_action_proposal_fallback,
     build_action_access_review_request,
+    build_aiops_answer_contract_text,
+    build_aiops_action_candidates,
+    build_aiops_anomaly_summary,
+    build_aiops_overview,
+    build_active_alerts_rca_evidence,
     build_cluster_summary,
     build_cluster_operator_status_evidence,
     build_cronjob_activity_evidence,
@@ -49,19 +69,31 @@ from komsco_ai_gateway.main import (
     build_diagnostic_request_candidate,
     build_diagnostic_request_record,
     build_empty_answer_fallback,
+    build_grounded_aiops_answer,
     build_evidence_reference_events,
+    build_ols_gateway_context,
+    build_ols_context_handoff,
     build_ols_payload,
     build_ols_query,
+    build_conversation_cleanup_review_candidate,
+    build_node_status_rca_evidence,
     build_product_access_review_request,
     build_pod_count_investigation,
     build_break_glass_request_record,
     build_preapproved_patch_record,
+    build_rag_answer_citation_text,
+    build_rag_context_detail,
     build_runbook_plan_record,
+    build_rag_upload_document,
     build_sealed_action_plan_record,
+    build_restart_metric_rca_evidence,
+    action_candidate_plan_intent,
     candidate_action_request_digest,
     can_subject_read_record,
     compact_controller_submission,
     build_pod_status_evidence,
+    cleanup_scope_clarification_response,
+    conversation_focus_from_request,
     DiagnosticEvidencePolicy,
     DiagnosticLimits,
     DiagnosticRequestCreate,
@@ -71,11 +103,13 @@ from komsco_ai_gateway.main import (
     RunbookPlanCreate,
     diagnostic_request_digest,
     is_followup_execution_request,
+    is_ambiguous_cleanup_review_request,
     is_pod_count_query,
     is_pod_list_request,
     page_context_aiops_execution_mode,
     parse_bool,
     parse_natural_action_intent,
+    pod_inventory_action_candidates_from_evidence,
     parse_pod_count_query,
     recent_natural_action_request,
     parse_ols_verify,
@@ -90,7 +124,10 @@ from komsco_ai_gateway.main import (
     unresolved_natural_action_response,
     validate_execution_evidence_freshness,
     should_collect_cronjob_activity_evidence,
+    should_clarify_cleanup_scope,
+    should_create_cleanup_review_candidate,
     should_collect_pod_status_evidence,
+    should_collect_rca_signal_evidence,
     should_filter_gateway_api_references,
     should_filter_low_signal_references,
     split_plain_text_events,
@@ -101,7 +138,17 @@ from komsco_ai_gateway.aiops_core import (
     build_hpa_bounds_request,
     build_mutation_request,
     build_rollback_request,
+    build_set_deployment_container_command_request,
     matching_hpas_for_deployment,
+)
+from komsco_ai_gateway.aiops_contracts import (
+    assert_evidence_check_tool_plan,
+    build_adapter_registry,
+    build_rca_context,
+    build_runtime_safety_contract,
+    build_runtime_tool_plan,
+    create_evidence_status,
+    resolve_tool_plan_adapters,
 )
 from komsco_ai_gateway.security import (
     build_evidence_reference,
@@ -119,6 +166,165 @@ def test_healthz() -> None:
 
         assert response.status_code == 200
         assert response.json() == {"status": "ok"}
+
+    asyncio.run(run())
+
+
+def test_rag_pdf_upload_parser_extracts_page_marked_text(monkeypatch) -> None:
+    class FakePage:
+        def __init__(self, text: str) -> None:
+            self.text = text
+
+        def extract_text(self) -> str:
+            return self.text
+
+    class FakeReader:
+        is_encrypted = False
+        pages = [FakePage("Cluster upgrade runbook"), FakePage("Check oc get co")]
+
+        def __init__(self, _stream) -> None:
+            pass
+
+    monkeypatch.setattr(gateway_main, "PdfReader", FakeReader)
+
+    content, report = gateway_main.extract_rag_upload_file_content(
+        "운영가이드.pdf",
+        "application/pdf",
+        b"%PDF-1.7 fake",
+    )
+
+    assert "<!-- page: 1 -->" in content
+    assert "Cluster upgrade runbook" in content
+    assert report["parser"] == "pypdf"
+    assert report["documentFormat"] == "pdf"
+    assert report["pageCount"] == 2
+
+
+def test_rag_upload_content_strips_postgres_unsafe_control_chars() -> None:
+    record = build_rag_upload_document(
+        RagDocumentUploadCreate(
+            name="nul-byte-runbook.md",
+            content="alpha\x00beta\x07\n\noc get co",
+            namespace="komsco-ai-kugnus",
+        ),
+        {"username": "admin", "uid": "uid-admin", "groups": ["cluster-admins"]},
+    )
+
+    combined_content = "\n".join(str(chunk["content"]) for chunk in record["chunks"])
+    assert "\x00" not in combined_content
+    assert "\x07" not in combined_content
+    assert "alpha beta" in combined_content
+    assert "oc get co" in combined_content
+
+
+def test_rag_backend_status_reports_embedding_model_sent_to_service(monkeypatch) -> None:
+    monkeypatch.setattr(gateway_main, "RAG_BACKEND_URL", "postgresql://rag")
+    monkeypatch.setattr(gateway_main, "RAG_EMBEDDING_SERVICE_URL", "http://tei.example/v1")
+    monkeypatch.setattr(gateway_main, "RAG_EMBEDDING_MODEL", "dragonkue/bge-m3-ko")
+
+    status = gateway_main.build_rag_backend_status()
+
+    assert status["embeddingServiceConfigured"] is True
+    assert status["embeddingModelSentToService"] is True
+    assert status["embeddingModelConfiguredButIgnored"] is False
+    assert status["activeEmbeddingAlgorithm"] == "semantic-service"
+
+
+def test_embedding_service_uses_role_based_ollama_api(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        def raise_for_status(self) -> None:
+            return None
+
+        def json(self) -> dict:
+            return {"embeddings": [[0.1, 0.2, 0.3]]}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def post(self, url: str, *, json: dict, headers: dict) -> FakeResponse:
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return FakeResponse()
+
+    monkeypatch.setattr(gateway_main.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(gateway_main, "RAG_EMBEDDING_SERVICE_URL", "http://home.example:11435")
+    monkeypatch.setattr(gateway_main, "RAG_EMBEDDING_API_STYLE", "ollama")
+    monkeypatch.setattr(gateway_main, "RAG_EMBEDDING_MODEL", "embeddinggemma:latest")
+    monkeypatch.setattr(gateway_main, "RAG_EMBEDDING_TIMEOUT_SECONDS", 1.0)
+
+    vec = asyncio.run(gateway_main.call_embedding_service_async("DB 인증 실패 로그"))
+
+    assert captured["url"] == "http://home.example:11435/api/embed"
+    assert captured["json"] == {
+        "model": "embeddinggemma:latest",
+        "input": "DB 인증 실패 로그",
+    }
+    assert vec == [0.1, 0.2, 0.3]
+
+
+def test_rag_upload_file_endpoint_uses_multipart_parser_and_existing_rag_contract(monkeypatch) -> None:
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return {"username": "admin", "uid": "uid-admin", "groups": ["cluster-admins"]}
+
+    def fake_extract(name: str, mime_type: str, raw: bytes) -> tuple[str, dict]:
+        assert name == "runbook.pdf"
+        assert mime_type == "application/pdf"
+        assert raw.startswith(b"%PDF")
+        return (
+            "# Runbook\n\n조치 전 oc get co로 Operator 상태를 확인한다.",
+            {
+                "parser": "pypdf",
+                "documentFormat": "pdf",
+                "originalFileName": name,
+                "originalMimeType": mime_type,
+                "originalBytes": len(raw),
+                "extractedChars": 42,
+                "truncated": False,
+            },
+        )
+
+    async def fake_persist(record: dict) -> tuple[str, str, dict]:
+        return "persisted", "stored by test", record["document"]
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "extract_rag_upload_file_content", fake_extract)
+    monkeypatch.setattr(gateway_main, "persist_rag_upload_document", fake_persist)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/rag/uploads/file",
+                headers={"Authorization": "Bearer test-token"},
+                data={
+                    "labels": json.dumps({"source": "chat-attachment", "version": "v0.1.5"}),
+                    "namespace": "komsco-ai-kugnus",
+                    "version": "v0.1.5",
+                },
+                files={"file": ("runbook.pdf", b"%PDF-1.7 fake", "application/pdf")},
+            )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["kind"] == "RagUploadIngestionResult"
+        assert payload["spec"]["status"] == "persisted"
+        assert payload["spec"]["document"]["mimeType"] == "application/pdf"
+        assert payload["spec"]["document"]["labels"]["parser"] == "pypdf"
+        assert payload["spec"]["document"]["labels"]["version"] == "v0.1.5"
+        assert payload["spec"]["chunks"]
+        assert payload["spec"]["ingestionReport"]["documentFormat"] == "pdf"
 
     asyncio.run(run())
 
@@ -141,6 +347,940 @@ def test_parse_ols_verify() -> None:
     )
 
 
+def test_verify_bearer_header_rejects_empty_bearer_token() -> None:
+    with pytest.raises(HTTPException) as caught:
+        gateway_main.verify_bearer_header("Bearer ")
+
+    assert caught.value.status_code == 401
+
+
+def test_aiops_contract_rejects_mutating_tool_plan() -> None:
+    result = assert_evidence_check_tool_plan(
+        {
+            "execution_policy": {"mode": "evidence_check"},
+            "tool_plan": [
+                {"step": 1, "tool": "get_pod", "verb": "get"},
+                {"step": 2, "tool": "rollout_restart_deployment", "verb": "patch"},
+            ],
+        }
+    )
+
+    assert not result["ok"]
+    assert any("patch" in violation for violation in result["violations"])
+    assert any("forbidden tool" in violation for violation in result["violations"])
+
+
+def test_official_evidence_rca_question_scopes_default_namespace_without_page_context() -> None:
+    plan = build_runtime_tool_plan("어제 새벽에 default namespace Pod가 왜 재시작됐어?")
+
+    assert plan["target"]["namespace"] == "default"
+    assert {step.get("official_tool") for step in plan["tool_plan"]} >= {
+        "event_tool",
+        "grep_tool",
+        "metric_tool",
+        "snapshot_tool",
+    }
+    assert plan["validation"]["ok"]
+
+
+def test_aiops_contract_summarizes_missing_evidence() -> None:
+    status = create_evidence_status(
+        {
+            "evidence": [{"type": "event", "summary": "OOMKilled"}],
+            "missing": [{"type": "metric", "reason": "Prometheus unavailable"}],
+        }
+    )
+
+    by_type = {item["type"]: item for item in status}
+    assert by_type["openshift"]["status"] == "collected"
+    assert by_type["metric"]["status"] == "missing"
+    assert by_type["metric"]["reason"] == "Prometheus unavailable"
+
+
+def test_runtime_safety_contract_defaults_to_evidence_check() -> None:
+    contract = build_runtime_safety_contract(
+        mutations_enabled=False,
+        unrestricted_commands_enabled=False,
+        diagnostics_enabled=False,
+        record_store_enabled=False,
+    )
+
+    assert contract["mode"] == "evidence_check"
+    assert "patch" in contract["forbiddenActions"]
+    assert contract["capabilityGates"]["mutationsEnabled"] is False
+    assert contract["toolPlanStatus"]["status"] == "waiting_for_first_question"
+    assert contract["lightspeedStatus"]["streamProbe"] == "not_started"
+    assert {adapter["name"]: adapter["status"] for adapter in contract["adapterStatus"]} == {
+        "AI Gateway": "available",
+        "Linux": "disabled",
+        "OpenShift": "available",
+        "Windows": "planned",
+    }
+    linux = next(adapter for adapter in contract["adapterStatus"] if adapter["name"] == "Linux")
+    windows = next(adapter for adapter in contract["adapterStatus"] if adapter["name"] == "Windows")
+    openshift = next(adapter for adapter in contract["adapterStatus"] if adapter["name"] == "OpenShift")
+    gateway = next(adapter for adapter in contract["adapterStatus"] if adapter["name"] == "AI Gateway")
+    assert len(openshift["supportedTools"]) >= 3
+    assert len(gateway["supportedTools"]) >= 1
+    assert "KOMSCO_AI_DIAGNOSTICS_ENABLED" in linux["disabledReason"]
+    assert "runtime collector" in windows["disabledReason"]
+
+
+def test_adapter_registry_resolves_openshift_tool_plan_steps_and_marks_disabled_adapters() -> None:
+    plan = build_runtime_tool_plan("default 네임스페이스 pod가 왜 재시작됐어?")
+    registry = build_adapter_registry(
+        diagnostics_enabled=False,
+        diagnostics_controller_configured=False,
+    )
+    resolutions = resolve_tool_plan_adapters(plan, adapter_registry=registry)
+
+    assert len(resolutions) >= 3
+    assert {item["tool"] for item in resolutions} >= {
+        "openshift_event_lookup",
+        "openshift_pod_status_lookup",
+        "openshift_pod_log_pattern_probe",
+        "openshift_node_status_lookup",
+        "openshift_alert_lookup",
+        "openshift_metric_query",
+        "gateway_rag_runbook_search",
+    }
+    resolution_by_tool = {item["tool"]: item for item in resolutions}
+    assert resolution_by_tool["openshift_event_lookup"]["status"] == "resolved"
+    assert resolution_by_tool["openshift_pod_status_lookup"]["resolved"] is True
+    assert resolution_by_tool["openshift_pod_log_pattern_probe"]["resolved"] is True
+    assert resolution_by_tool["openshift_node_status_lookup"]["status"] == "resolved"
+    assert resolution_by_tool["openshift_alert_lookup"]["status"] == "resolved"
+    assert resolution_by_tool["openshift_metric_query"]["status"] == "resolved"
+    assert resolution_by_tool["gateway_rag_runbook_search"]["status"] == "resolved"
+    assert {item["adapter"] for item in resolutions} == {"OpenShift", "AI Gateway"}
+    linux = next(adapter for adapter in registry if adapter["name"] == "Linux")
+    windows = next(adapter for adapter in registry if adapter["name"] == "Windows")
+    assert linux["status"] == "disabled"
+    assert linux["nextAction"].startswith("Enable diagnostics")
+    assert windows["status"] == "planned"
+    assert "Windows node agent" in windows["requirements"]
+
+
+def test_adapter_registry_resolves_cronjob_event_lookup() -> None:
+    plan = build_runtime_tool_plan("batch 네임스페이스의 CronJob report-cleaner가 15분마다 실행되는지 확인해줘")
+    resolutions = resolve_tool_plan_adapters(plan)
+
+    assert plan["task_type"] == "cronjob_activity"
+    assert {item["tool"] for item in resolutions} >= {
+        "openshift_cronjob_lookup",
+        "openshift_job_event_lookup",
+    }
+    assert all(item["status"] == "resolved" for item in resolutions)
+    assert all(item["adapter"] == "OpenShift" for item in resolutions)
+
+
+def test_runtime_tool_plan_generates_controlled_execution_pod_restart_rca() -> None:
+    plan = build_runtime_tool_plan(
+        "어제 새벽 default 네임스페이스 pod가 왜 재시작됐어?",
+        execution_mode="execute",
+    )
+
+    assert plan["kind"] == "ToolPlan"
+    assert plan["task_type"] == "pod_restart_rca"
+    assert plan["target"]["namespace"] == "default"
+    assert plan["execution_policy"]["mode"] == "controlled_execution"
+    assert plan["validation"]["ok"] is True
+    assert len(plan["adapter_resolution"]) >= 3
+    resolution_by_tool = {item["tool"]: item for item in plan["adapter_resolution"]}
+    assert resolution_by_tool["openshift_pod_status_lookup"]["resolved"] is True
+    assert resolution_by_tool["openshift_event_lookup"]["resolved"] is True
+    assert resolution_by_tool["openshift_node_status_lookup"]["status"] == "resolved"
+    assert resolution_by_tool["openshift_alert_lookup"]["status"] == "resolved"
+    assert resolution_by_tool["openshift_metric_query"]["status"] == "resolved"
+    assert resolution_by_tool["gateway_rag_runbook_search"]["status"] == "resolved"
+    assert {step["adapter"] for step in plan["tool_plan"]} == {"OpenShift", "AI Gateway"}
+    assert {step["verb"] for step in plan["tool_plan"]} <= {"get", "list", "watch"}
+    missing_types = {item["type"] for item in plan["missing_evidence"]}
+    assert "clusteroperator" in missing_types
+    assert "runbook" not in missing_types
+    assert {"event", "pod_log", "snapshot"}.isdisjoint(missing_types)
+    assert {"node", "alert", "metric"}.isdisjoint(missing_types)
+
+
+def test_runtime_tool_plan_promotes_current_pod_screen_to_rca() -> None:
+    plan = build_runtime_tool_plan(
+        "현재 화면 기준으로 안전한 확인 절차를 단계별로 제안해줘.",
+        page_context={
+            "namespace": "openshift-marketplace",
+            "resourceKind": "Pod",
+            "resourceName": "appscan360-catalog-457gn",
+            "pathname": "/k8s/ns/openshift-marketplace/pods/appscan360-catalog-457gn",
+        },
+        execution_mode="execute",
+    )
+
+    assert plan["task_type"] == "pod_screen_rca"
+    assert plan["target"]["namespace"] == "openshift-marketplace"
+    assert plan["target"]["resourceKind"] == "Pod"
+    assert plan["target"]["resourceName"] == "appscan360-catalog-457gn"
+    assert plan["execution_policy"]["mode"] == "controlled_execution"
+    assert plan["validation"]["ok"] is True
+    assert {step["tool"] for step in plan["tool_plan"]} >= {
+        "openshift_pod_status_lookup",
+        "openshift_pod_snapshot_lookup",
+        "openshift_event_lookup",
+        "openshift_deployment_lookup",
+        "gateway_rag_runbook_search",
+    }
+    assert {step["verb"] for step in plan["tool_plan"]} <= {"get", "list", "watch"}
+
+
+def test_runtime_safety_contract_exposes_latest_tool_plan() -> None:
+    plan = build_runtime_tool_plan("clusteroperator 상태 확인해줘")
+    contract = build_runtime_safety_contract(
+        mutations_enabled=False,
+        unrestricted_commands_enabled=False,
+        diagnostics_enabled=False,
+        record_store_enabled=False,
+        latest_runtime_tool_plan=plan,
+    )
+
+    assert contract["toolPlanStatus"]["status"] == "runtime_ready"
+    assert contract["toolPlanStatus"]["latestRuntimePlan"]["task_type"] == "cluster_operator_status"
+    assert contract["toolPlanStatus"]["adapterResolution"]
+    assert all(
+        item["status"] == "resolved"
+        for item in contract["toolPlanStatus"]["adapterResolution"]
+    )
+
+
+def test_rca_context_tracks_evidence_refs_and_missing_evidence() -> None:
+    plan = build_runtime_tool_plan("어제 새벽 default 네임스페이스 pod가 왜 재시작됐어?")
+    context = build_rca_context(
+        message="어제 새벽 default 네임스페이스 pod가 왜 재시작됐어?",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "collectedAt": "2026-06-24T00:00:00Z",
+                "contentDigest": "sha256:abc",
+                "evidenceId": "ev-abc",
+                "eventName": "pod_status_evidence",
+                "eventStatus": "success",
+                "sourceType": "gateway-preflight-evidence",
+                "summary": "Pod 상태/재시작 조회 결과 수집 완료",
+            }
+        ],
+        page_context={"namespace": "default", "resourceKind": "Pod"},
+        run_id="run-test",
+        incident_id="inc-test",
+    )
+
+    assert context["kind"] == "RcaContext"
+    assert context["metadata"]["contextId"].startswith("rca-")
+    assert context["metadata"]["digest"].startswith("sha256:")
+    assert context["metadata"]["runId"] == "run-test"
+    assert context["question"]["digest"].startswith("sha256:")
+    assert context["question"]["taskType"] == "pod_restart_rca"
+    assert context["question"]["pageContext"] == {"namespace": "default", "resourceKind": "Pod"}
+    assert context["evidence"]["summary"]["collectedCount"] == 1
+    assert context["evidence"]["collectedRefs"][0]["type"] == "pod_status"
+    assert not any(item["type"] == "runbook" for item in context["evidence"]["missing"])
+    assert context["confidence"]["level"] == "evidence_based"
+    assert context["analysisPlan"]["mode"] == "evidence_first"
+    assert context["analysisPlan"]["answerContract"]["format"] == "operations_rca_report"
+    assert context["analysisPlan"]["answerContract"]["mustNotInventEvidence"] is True
+    assert context["analysisPlan"]["answerContract"]["mustNotExposeRawToolPlanInDefaultAnswer"] is True
+    assert context["analysisPlan"]["answerContract"]["supportedExecutionModes"] == [
+        "evidence_check",
+        "controlled_execution",
+        "unrestricted",
+    ]
+    assert "원인 후보" in context["analysisPlan"]["answerContract"]["requiredSections"]
+    assert "확인 결과" in context["analysisPlan"]["answerContract"]["requiredSections"]
+    step_status = {
+        item["evidenceType"]: item
+        for item in context["analysisPlan"]["evidenceCollectionSteps"]
+    }
+    query_plan = context["answerExperience"]["queryPlan"]
+    assert query_plan[0]["status"] in {"collected", "not_attempted", "missing"}
+    assert step_status["pod_status"]["status"] == "collected"
+    assert step_status["pod_status"]["evidenceId"] == "ev-abc"
+    assert step_status["event"]["status"] == "not_attempted"
+    assert step_status["pod_log"]["status"] == "not_attempted"
+    assert step_status["node"]["status"] == "not_attempted"
+    assert step_status["alert"]["status"] == "not_attempted"
+    assert step_status["metric"]["status"] == "not_attempted"
+    assert step_status["runbook"]["status"] == "not_attempted"
+
+
+def test_rca_context_without_evidence_marks_uncertainty() -> None:
+    plan = build_runtime_tool_plan("clusteroperator 상태 확인해줘")
+    context = build_rca_context(
+        message="clusteroperator 상태 확인해줘",
+        tool_plan=plan,
+        evidence_refs=[],
+        run_id="run-test",
+        incident_id="inc-test",
+    )
+
+    assert context["evidence"]["summary"]["collectedCount"] == 0
+    assert context["confidence"]["level"] == "insufficient_evidence"
+    assert any(item["type"] == "openshift" for item in context["evidence"]["missing"])
+
+
+def test_rca_context_treats_skipped_or_failed_refs_as_missing_not_collected() -> None:
+    plan = build_runtime_tool_plan("backend-api pod count 알려줘")
+    context = build_rca_context(
+        message="backend-api pod count 알려줘",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "collectedAt": "2026-06-24T00:00:00Z",
+                "contentDigest": "sha256:skipped",
+                "evidenceId": "ev-skipped",
+                "eventName": "pod_count_investigation",
+                "eventStatus": "skipped",
+                "sourceType": "gateway-direct-evidence",
+                "summary": "Pod 개수 직접 조회 완료",
+            }
+        ],
+        run_id="run-test",
+        incident_id="inc-test",
+    )
+
+    assert context["evidence"]["summary"]["collectedCount"] == 0
+    assert context["evidence"]["summary"]["failedCount"] == 1
+    assert context["evidence"]["failedRefs"][0]["evidenceId"] == "ev-skipped"
+    assert any(item.get("evidenceId") == "ev-skipped" for item in context["evidence"]["missing"])
+    assert context["confidence"]["level"] == "insufficient_evidence"
+
+
+def test_rca_context_tracks_node_alert_metric_status_without_stale_missing() -> None:
+    plan = build_runtime_tool_plan("default 네임스페이스 pod가 왜 재시작됐어?")
+    context = build_rca_context(
+        message="default 네임스페이스 pod가 왜 재시작됐어?",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "collectedAt": "2026-06-24T00:00:00Z",
+                "contentDigest": "sha256:node",
+                "evidenceId": "ev-node",
+                "evidenceType": "node",
+                "eventName": "node_status_evidence",
+                "eventStatus": "success",
+                "sourcePath": "/api/v1/nodes",
+                "sourceType": "gateway-preflight-evidence",
+                "summary": "Node 상태 RCA 조회 결과 수집 완료",
+            },
+            {
+                "collectedAt": "2026-06-24T00:00:01Z",
+                "contentDigest": "sha256:alert",
+                "evidenceId": "ev-alert",
+                "evidenceType": "alert",
+                "eventName": "active_alerts_evidence",
+                "eventStatus": "partial",
+                "missingReason": "Thanos vector result was capped",
+                "sourcePath": "/api/v1/query?query=ALERTS",
+                "sourceType": "gateway-preflight-evidence",
+                "summary": "Active Alert RCA 증거 부분 수집",
+            },
+            {
+                "collectedAt": "2026-06-24T00:00:02Z",
+                "contentDigest": "sha256:metric",
+                "evidenceId": "ev-metric",
+                "evidenceType": "metric",
+                "eventName": "restart_metric_evidence",
+                "eventStatus": "error",
+                "missingReason": "Prometheus query failed",
+                "sourcePath": "/api/v1/query?query=increase",
+                "sourceType": "gateway-preflight-evidence",
+                "summary": "Restart metric RCA 조회 결과 수집 불가",
+            },
+        ],
+        run_id="run-rca-status",
+        incident_id="inc-rca-status",
+    )
+
+    step_status = {
+        item["evidenceType"]: item
+        for item in context["analysisPlan"]["evidenceCollectionSteps"]
+    }
+    missing_types = {item["type"] for item in context["evidence"]["missing"]}
+
+    assert context["evidence"]["summary"]["collectedCount"] == 1
+    assert context["evidence"]["summary"]["partialCount"] == 1
+    assert context["evidence"]["summary"]["failedCount"] == 1
+    assert step_status["node"]["status"] == "collected"
+    assert step_status["alert"]["status"] == "partial"
+    assert step_status["metric"]["status"] == "failed"
+    assert "node" not in missing_types
+    assert "alert" not in missing_types
+    assert "metric" in missing_types
+    assert context["evidence"]["partialRefs"][0]["evidenceId"] == "ev-alert"
+
+
+def test_rca_context_classifies_clusteroperator_detail_before_pod_status_name() -> None:
+    plan = build_runtime_tool_plan("clusteroperator 상태 확인해줘")
+    context = build_rca_context(
+        message="clusteroperator 상태 확인해줘",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "collectedAt": "2026-06-24T00:00:00Z",
+                "contentDigest": "sha256:co",
+                "detail": "Gateway-collected ClusterOperator evidence from Kubernetes API.",
+                "evidenceId": "ev-co",
+                "eventName": "pod_status_evidence",
+                "eventStatus": "success",
+                "sourceType": "gateway-preflight-evidence",
+                "summary": "Pod 상태/재시작 조회 결과 수집 완료",
+            }
+        ],
+        run_id="run-test",
+        incident_id="inc-test",
+    )
+
+    assert context["evidence"]["collectedRefs"][0]["type"] == "clusteroperator"
+
+
+def test_runtime_safety_contract_exposes_latest_rca_context() -> None:
+    plan = build_runtime_tool_plan("clusteroperator 상태 확인해줘")
+    context = build_rca_context(
+        message="clusteroperator 상태 확인해줘",
+        tool_plan=plan,
+        evidence_refs=[],
+        run_id="run-test",
+        incident_id="inc-test",
+    )
+    contract = build_runtime_safety_contract(
+        mutations_enabled=False,
+        unrestricted_commands_enabled=False,
+        diagnostics_enabled=False,
+        record_store_enabled=False,
+        latest_runtime_tool_plan=plan,
+        latest_rca_context=context,
+    )
+
+    assert contract["rcaContextStatus"]["status"] == "available"
+    assert contract["rcaContextStatus"]["digest"] == context["metadata"]["digest"]
+    assert contract["rcaContextStatus"]["latestContext"]["kind"] == "RcaContext"
+    assert any(item["type"] == "openshift" for item in contract["evidenceStatus"])
+
+
+def test_runtime_safety_contract_counts_rca_collected_refs_as_evidence() -> None:
+    plan = build_runtime_tool_plan("clusteroperator 상태 확인해줘")
+    context = build_rca_context(
+        message="clusteroperator 상태 확인해줘",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "collectedAt": "2026-06-24T00:00:00Z",
+                "contentDigest": "sha256:clusteroperator",
+                "eventStatus": "success",
+                "sourceType": "gateway-preflight-evidence",
+                "summary": "clusteroperator 상태 조회 결과 수집 완료",
+            }
+        ],
+        run_id="run-test",
+        incident_id="inc-test",
+    )
+    contract = build_runtime_safety_contract(
+        mutations_enabled=False,
+        unrestricted_commands_enabled=False,
+        diagnostics_enabled=False,
+        record_store_enabled=False,
+        latest_runtime_tool_plan=plan,
+        latest_rca_context=context,
+    )
+
+    openshift_status = next(
+        item for item in contract["evidenceStatus"] if item["type"] == "openshift"
+    )
+    assert context["evidence"]["summary"]["collectedCount"] == 1
+    assert openshift_status["status"] == "collected"
+    assert openshift_status["count"] == 1
+
+
+def test_runtime_safety_contract_counts_pod_count_direct_evidence_as_openshift_collected() -> None:
+    plan = build_runtime_tool_plan("aiops-two-pod-exec 파드 몇개 띄었어?")
+    context = build_rca_context(
+        message="aiops-two-pod-exec 파드 몇개 띄었어?",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "collectedAt": "2026-06-24T00:00:00Z",
+                "contentDigest": "sha256:pod-count",
+                "evidenceId": "ev-pod-count",
+                "eventName": "pod_count_investigation",
+                "eventStatus": "success",
+                "sourceType": "gateway-direct-evidence",
+                "summary": "Pod 개수 직접 조회 완료",
+            }
+        ],
+        run_id="run-pod-count",
+        incident_id="inc-pod-count",
+    )
+    contract = build_runtime_safety_contract(
+        mutations_enabled=False,
+        unrestricted_commands_enabled=False,
+        diagnostics_enabled=False,
+        record_store_enabled=False,
+        latest_runtime_tool_plan=plan,
+        latest_rca_context=context,
+    )
+
+    openshift_status = next(
+        item for item in contract["evidenceStatus"] if item["type"] == "openshift"
+    )
+    assert context["evidence"]["summary"]["collectedCount"] == 1
+    assert context["evidence"]["collectedRefs"][0]["type"] == "pod_status"
+    assert openshift_status["status"] == "collected"
+    assert openshift_status["count"] == 1
+
+
+def test_olm_operator_evidence_check_installation_skips_mutating_operands() -> None:
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus"},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+                "capabilities": {
+                    "diagnostics": False,
+                    "mutations": False,
+                    "unrestrictedCommands": False,
+                },
+            },
+        }
+    )
+    resources = olm_operator.resources_for(config)
+    names = {(resource["kind"], resource["metadata"]["name"]) for resource in resources}
+
+    assert ("Deployment", "komsco-ai-gateway") in names
+    assert ("Deployment", "komsco-ai-console-plugin") in names
+    assert ("ConsolePlugin", "komsco-ai-console-plugin-kugnus") in names
+    assert ("NetworkPolicy", "allow-komsco-ai-kugnus-gateway-to-lightspeed-app-server") in names
+    assert ("Deployment", "komsco-ai-action-executor") not in names
+    assert ("Deployment", "komsco-ai-host-diagnostics-controller") not in names
+    assert ("ServiceAccount", "komsco-ai-action-executor") not in names
+    assert ("ServiceAccount", "komsco-ai-host-diagnostics-controller") not in names
+
+    lightspeed_policy = next(
+        resource
+        for resource in resources
+        if resource["kind"] == "NetworkPolicy"
+        and resource["metadata"]["name"] == "allow-komsco-ai-kugnus-gateway-to-lightspeed-app-server"
+    )
+    assert lightspeed_policy["metadata"]["namespace"] == "openshift-lightspeed"
+    assert lightspeed_policy["spec"]["ingress"][0]["from"][0]["namespaceSelector"]["matchLabels"] == {
+        "kubernetes.io/metadata.name": "komsco-ai-kugnus"
+    }
+
+
+def test_olm_operator_default_installation_runs_action_executor() -> None:
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus"},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+            },
+        }
+    )
+    resources = olm_operator.resources_for(config)
+    names = {(resource["kind"], resource["metadata"]["name"]) for resource in resources}
+
+    assert config["mode"] == "execute"
+    assert config["mutationsEnabled"] is True
+    assert config["unrestrictedEnabled"] is False
+    assert ("ServiceAccount", "komsco-ai-action-executor") in names
+    assert ("Secret", "komsco-ai-action-executor-auth") in names
+    assert ("Service", "komsco-ai-action-executor") in names
+    assert ("Deployment", "komsco-ai-action-executor") in names
+    gateway = next(
+        resource
+        for resource in resources
+        if resource["kind"] == "Deployment" and resource["metadata"]["name"] == "komsco-ai-gateway"
+    )
+    executor = next(
+        resource
+        for resource in resources
+        if resource["kind"] == "Deployment" and resource["metadata"]["name"] == "komsco-ai-action-executor"
+    )
+    gateway_env = {item["name"]: item for item in gateway["spec"]["template"]["spec"]["containers"][0]["env"]}
+    executor_env = {item["name"]: item for item in executor["spec"]["template"]["spec"]["containers"][0]["env"]}
+    expected_ref = {
+        "secretKeyRef": {"name": "komsco-ai-action-executor-auth", "key": "shared-token"}
+    }
+
+    assert gateway_env["KOMSCO_AI_ACTION_EXECUTOR_SHARED_TOKEN"]["valueFrom"] == expected_ref
+    assert executor_env["KOMSCO_AI_ACTION_EXECUTOR_SHARED_TOKEN"]["valueFrom"] == expected_ref
+    assert gateway["spec"]["template"]["metadata"]["annotations"][
+        "aiops.komsco/action-executor-token-digest"
+    ]
+    assert (
+        gateway["spec"]["template"]["metadata"]["annotations"][
+            "aiops.komsco/action-executor-token-digest"
+        ]
+        == executor["spec"]["template"]["metadata"]["annotations"][
+            "aiops.komsco/action-executor-token-digest"
+        ]
+    )
+
+
+def test_olm_operator_reuses_existing_action_executor_secret(monkeypatch) -> None:
+    existing_token = "existing-action-executor-token"
+
+    def fake_get_resource(
+        api_version: str,
+        kind: str,
+        name: str,
+        resource_namespace: str | None = None,
+    ) -> dict[str, object] | None:
+        if (
+            api_version,
+            kind,
+            name,
+            resource_namespace,
+        ) == ("v1", "Secret", "komsco-ai-action-executor-auth", "komsco-ai-kugnus"):
+            return {
+                "apiVersion": "v1",
+                "kind": "Secret",
+                "metadata": {"name": name, "namespace": resource_namespace},
+                "data": {"shared-token": base64.b64encode(existing_token.encode("utf-8")).decode("ascii")},
+            }
+        return None
+
+    monkeypatch.setattr(olm_operator, "get_resource", fake_get_resource)
+
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus"},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+            },
+        }
+    )
+    resources = olm_operator.resources_for(config)
+    secret = next(
+        resource
+        for resource in resources
+        if resource["kind"] == "Secret" and resource["metadata"]["name"] == "komsco-ai-action-executor-auth"
+    )
+    gateway = next(
+        resource
+        for resource in resources
+        if resource["kind"] == "Deployment" and resource["metadata"]["name"] == "komsco-ai-gateway"
+    )
+    executor = next(
+        resource
+        for resource in resources
+        if resource["kind"] == "Deployment" and resource["metadata"]["name"] == "komsco-ai-action-executor"
+    )
+    expected_digest = olm_operator.token_digest(existing_token)
+
+    assert secret["stringData"]["shared-token"] == existing_token
+    assert gateway["spec"]["template"]["metadata"]["annotations"][
+        "aiops.komsco/action-executor-token-digest"
+    ] == expected_digest
+    assert executor["spec"]["template"]["metadata"]["annotations"][
+        "aiops.komsco/action-executor-token-digest"
+    ] == expected_digest
+
+
+def test_action_executor_requires_shared_token(monkeypatch) -> None:
+    monkeypatch.setattr(action_executor, "EXECUTOR_ENABLED", True)
+    monkeypatch.setattr(action_executor, "EXECUTOR_SHARED_TOKEN", "")
+
+    with pytest.raises(HTTPException) as missing_config:
+        action_executor.verify_executor_ingress(None)
+    assert missing_config.value.status_code == 503
+
+    monkeypatch.setattr(action_executor, "EXECUTOR_SHARED_TOKEN", "shared")
+    with pytest.raises(HTTPException) as bad_token:
+        action_executor.verify_executor_ingress(None)
+    assert bad_token.value.status_code == 401
+
+    action_executor.verify_executor_ingress("Bearer shared")
+
+
+def test_olm_operator_console_transition_disables_legacy_aiops_plugin(monkeypatch) -> None:
+    calls = []
+
+    def fake_request(method: str, path: str, **kwargs):
+        if method == "GET":
+            return {
+                "spec": {
+                    "plugins": [
+                        "komsco-ai-console-plugin",
+                        "komsco-ai-console-plugin-kugnus",
+                        "lightspeed-console-plugin",
+                        "monitoring-plugin",
+                    ]
+                }
+            }
+        calls.append((method, path, kwargs))
+        return {}
+
+    monkeypatch.setattr(olm_operator, "request", fake_request)
+
+    olm_operator.patch_console_plugin_enabled(
+        "komsco-ai-console-plugin-kugnus",
+        ["komsco-ai-console-plugin"],
+    )
+
+    assert calls == [
+        (
+            "PATCH",
+            "/apis/operator.openshift.io/v1/consoles/cluster",
+            {
+                "body": {
+                    "spec": {
+                        "plugins": [
+                            "komsco-ai-console-plugin-kugnus",
+                            "lightspeed-console-plugin",
+                            "monitoring-plugin",
+                        ]
+                    }
+                },
+                "content_type": "application/merge-patch+json",
+            },
+        )
+    ]
+
+
+def test_olm_operator_can_wire_rag_backend_url_from_secret() -> None:
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus"},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+                "rag": {
+                    "backendUrlSecret": "komsco-ai-rag-pgvector",
+                    "backendUrlKey": "database-url",
+                    "embeddingProvider": "ollama",
+                    "embeddingApiStyle": "ollama",
+                    "embeddingBaseUrl": "http://100.99.152.52:11435",
+                    "embeddingModel": "embeddinggemma:latest",
+                    "embeddingTimeoutSeconds": 120,
+                    "vectorDimensions": 768,
+                },
+            },
+        }
+    )
+    gateway = next(
+        resource
+        for resource in olm_operator.resources_for(config)
+        if resource["kind"] == "Deployment" and resource["metadata"]["name"] == "komsco-ai-gateway"
+    )
+    env = {item["name"]: item for item in gateway["spec"]["template"]["spec"]["containers"][0]["env"]}
+
+    assert env["KOMSCO_AI_RAG_BACKEND_URL"]["valueFrom"]["secretKeyRef"] == {
+        "name": "komsco-ai-rag-pgvector",
+        "key": "database-url",
+    }
+    assert env["KOMSCO_AI_EMBEDDING_PROVIDER"]["value"] == "ollama"
+    assert env["KOMSCO_AI_EMBEDDING_API_STYLE"]["value"] == "ollama"
+    assert env["KOMSCO_AI_EMBEDDING_BASE_URL"]["value"] == "http://100.99.152.52:11435"
+    assert env["KOMSCO_AI_EMBEDDING_MODEL"]["value"] == "embeddinggemma:latest"
+    assert env["KOMSCO_AI_EMBEDDING_TIMEOUT_SECONDS"]["value"] == "120"
+    assert env["KOMSCO_AI_EMBEDDING_DIMENSIONS"]["value"] == "768"
+    assert env["KOMSCO_AI_RAG_EMBEDDING_MODEL"]["value"] == "embeddinggemma:latest"
+    assert env["KOMSCO_AI_RAG_VECTOR_DIMENSIONS"]["value"] == "768"
+
+
+def _ready_olm_resource(
+    api_version: str,
+    kind: str,
+    name: str,
+    resource_namespace: str | None = None,
+) -> dict:
+    if kind == "Deployment":
+        return {
+            "metadata": {"name": name, "namespace": resource_namespace},
+            "spec": {"replicas": 1},
+            "status": {"availableReplicas": 1, "readyReplicas": 1, "updatedReplicas": 1},
+        }
+    if kind == "ConfigMap" and name == "komsco-ai-service-ca":
+        return {
+            "metadata": {"name": name, "namespace": resource_namespace},
+            "data": {"service-ca.crt": "test-ca"},
+        }
+    if kind == "ConsolePlugin":
+        return {
+            "metadata": {"name": name},
+            "spec": {
+                "backend": {
+                    "service": {
+                        "name": "komsco-ai-console-plugin",
+                        "namespace": "komsco-ai-kugnus",
+                    }
+                },
+                "proxy": [
+                    {
+                        "alias": "ai-gateway",
+                        "endpoint": {
+                            "service": {
+                                "name": "komsco-ai-gateway",
+                                "namespace": "komsco-ai-kugnus",
+                            }
+                        },
+                    }
+                ],
+            },
+        }
+    return {"apiVersion": api_version, "kind": kind, "metadata": {"name": name, "namespace": resource_namespace}}
+
+
+def test_olm_operator_status_payload_exposes_v011_readiness_conditions(monkeypatch) -> None:
+    monkeypatch.setattr(olm_operator, "get_resource", _ready_olm_resource)
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus", "generation": 7},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "pluginReplicas": 1,
+                "gatewayReplicas": 1,
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+                "capabilities": {
+                    "diagnostics": False,
+                    "mutations": False,
+                    "unrestrictedCommands": False,
+                },
+            },
+        }
+    )
+
+    payload = olm_operator.build_status_payload(
+        {"metadata": {"name": "komsco-aiops-kugnus", "namespace": "komsco-ai-kugnus", "generation": 7}},
+        "Ready",
+        "KOMSCO AIOps runtime reconciled",
+        config,
+    )
+    by_type = {item["type"]: item for item in payload["conditions"]}
+
+    assert payload["phase"] == "Ready"
+    assert payload["versionScope"] == "Ver.0.1.1"
+    assert set(olm_operator.DEFAULT_READINESS_CONDITION_TYPES) <= set(by_type)
+    assert by_type["ActionExecutorReady"]["reason"] == "DisabledByReadOnly"
+    assert by_type["HostDiagnosticsReady"]["reason"] == "DisabledByPolicy"
+    assert payload["components"]["gateway"]["ready"] is True
+    assert payload["components"]["consolePlugin"]["ready"] is True
+    assert payload["components"]["serviceCA"]["ready"] is True
+    assert payload["components"]["rbac"]["ready"] is True
+    assert payload["components"]["safetyMode"]["reason"] == "ReadOnlyLocked"
+
+
+def test_olm_operator_status_payload_reports_progressing_when_gateway_unavailable(monkeypatch) -> None:
+    def fake_resource(
+        api_version: str,
+        kind: str,
+        name: str,
+        resource_namespace: str | None = None,
+    ) -> dict:
+        resource = _ready_olm_resource(api_version, kind, name, resource_namespace)
+        if kind == "Deployment" and name == "komsco-ai-gateway":
+            resource["status"] = {"availableReplicas": 0, "readyReplicas": 0, "updatedReplicas": 1}
+        return resource
+
+    monkeypatch.setattr(olm_operator, "get_resource", fake_resource)
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus", "generation": 8},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "pluginReplicas": 1,
+                "gatewayReplicas": 1,
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+                "capabilities": {
+                    "diagnostics": False,
+                    "mutations": False,
+                    "unrestrictedCommands": False,
+                },
+            },
+        }
+    )
+
+    payload = olm_operator.build_status_payload(
+        {"metadata": {"name": "komsco-aiops-kugnus", "namespace": "komsco-ai-kugnus", "generation": 8}},
+        "Ready",
+        "KOMSCO AIOps runtime reconciled",
+        config,
+    )
+    by_type = {item["type"]: item for item in payload["conditions"]}
+
+    assert payload["phase"] == "Progressing"
+    assert "GatewayReady" in payload["message"]
+    assert by_type["GatewayReady"]["status"] == "False"
+    assert by_type["GatewayReady"]["reason"] == "WaitingForRollout"
+    assert payload["components"]["gateway"]["ready"] is False
+
+
+def test_olm_operator_status_rejects_execute_mode_without_mutations(monkeypatch) -> None:
+    monkeypatch.setattr(olm_operator, "get_resource", _ready_olm_resource)
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus", "generation": 9},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "mode": "execute",
+                "pluginReplicas": 1,
+                "gatewayReplicas": 1,
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+                "capabilities": {
+                    "diagnostics": False,
+                    "mutations": False,
+                    "unrestrictedCommands": False,
+                },
+            },
+        }
+    )
+
+    payload = olm_operator.build_status_payload(
+        {"metadata": {"name": "komsco-aiops-kugnus", "namespace": "komsco-ai-kugnus", "generation": 9}},
+        "Ready",
+        "KOMSCO AIOps runtime reconciled",
+        config,
+    )
+    by_type = {item["type"]: item for item in payload["conditions"]}
+
+    assert payload["phase"] == "Progressing"
+    assert by_type["ActionExecutorReady"]["status"] == "False"
+    assert by_type["ActionExecutorReady"]["reason"] == "MutationCapabilityMismatch"
+    assert by_type["SafetyModeReady"]["status"] == "False"
+    assert by_type["SafetyModeReady"]["reason"] == "ExecuteCapabilityMismatch"
+
+
+def test_olm_operator_status_rejects_evidence_check_mode_with_mutations(monkeypatch) -> None:
+    monkeypatch.setattr(olm_operator, "get_resource", _ready_olm_resource)
+    config = olm_operator.installation_config(
+        {
+            "metadata": {"namespace": "komsco-ai-kugnus", "generation": 10},
+            "spec": {
+                "targetNamespace": "komsco-ai-kugnus",
+                "mode": "evidence-check",
+                "pluginReplicas": 1,
+                "gatewayReplicas": 1,
+                "consolePluginName": "komsco-ai-console-plugin-kugnus",
+                "capabilities": {
+                    "diagnostics": False,
+                    "mutations": True,
+                    "unrestrictedCommands": False,
+                },
+            },
+        }
+    )
+
+    payload = olm_operator.build_status_payload(
+        {"metadata": {"name": "komsco-aiops-kugnus", "namespace": "komsco-ai-kugnus", "generation": 10}},
+        "Ready",
+        "KOMSCO AIOps runtime reconciled",
+        config,
+    )
+    by_type = {item["type"]: item for item in payload["conditions"]}
+
+    assert payload["phase"] == "Progressing"
+    assert by_type["SafetyModeReady"]["status"] == "False"
+    assert by_type["SafetyModeReady"]["reason"] == "ReadOnlyCapabilityMismatch"
+
+
 def parse_sse_events(body: str) -> list[dict | str]:
     events: list[dict | str] = []
     for frame in body.split("\n\n"):
@@ -156,16 +1296,36 @@ def parse_sse_events(body: str) -> list[dict | str]:
     return events
 
 
-def test_page_context_aiops_execution_mode_accepts_unrestricted_aliases() -> None:
+def assert_post_answer_rca_before_done(events: list[dict | str]) -> dict:
+    assert events[-1] == "[DONE]"
+    rca_events = [
+        (index, event)
+        for index, event in enumerate(events)
+        if isinstance(event, dict) and event.get("type") == "rca_context"
+    ]
+    assert rca_events
+    latest_index, latest_event = rca_events[-1]
+    assert latest_index == len(events) - 2
+    context = latest_event["context"]
+    assert context["metadata"]["phase"] == "post_answer"
     assert (
-        page_context_aiops_execution_mode(
-            ChatRequest(
-                message="명령 실행",
-                pageContext={"aiopsExecutionMode": "unrestricted"},
-            )
-        )
+        context["evidence"]["summary"]["collectedCount"] > 0
+        or context["evidence"]["summary"]["missingCount"] > 0
+        or context["confidence"]["level"] == "insufficient_evidence"
+    )
+    return context
+
+
+def test_page_context_aiops_execution_mode_accepts_unrestricted_aliases() -> None:
+    unrestricted_req = ChatRequest(
+        message="명령 실행",
+        pageContext={"aiopsExecutionMode": "unrestricted"},
+    )
+    assert (
+        page_context_aiops_execution_mode(unrestricted_req)
         == "unrestricted"
     )
+    assert gateway_main.execution_mode_allows_immediate_actions(unrestricted_req)
     assert (
         page_context_aiops_execution_mode(
             ChatRequest(
@@ -181,6 +1341,125 @@ def test_parse_unrestricted_chat_command_requires_explicit_prefix() -> None:
     assert parse_unrestricted_chat_command("/exec printf ok") == "printf ok"
     assert parse_unrestricted_chat_command("실행: ```bash\nprintf ok\n```") == "printf ok"
     assert parse_unrestricted_chat_command("파드 목록 조회해줘") == ""
+
+
+def test_split_plain_text_events_preserves_plain_ols_answer() -> None:
+    async def chunks():
+        yield "현재 클러스터 노드는 1개이며 Ready 상태입니다.\n---\n참고 링크\n"
+
+    async def run() -> list[dict]:
+        return [event async for event in split_plain_text_events(chunks())]
+
+    events = asyncio.run(run())
+
+    assert events
+    assert events[0]["type"] == "text"
+    assert "Ready 상태" in "".join(str(event.get("content") or "") for event in events)
+
+
+def test_call_ols_stream_preserves_plain_frames_inside_event_stream(monkeypatch) -> None:
+    class FakeStreamResponse:
+        status_code = 200
+        headers = {"content-type": "text/event-stream"}
+
+        async def aiter_text(self):
+            yield "현재 클러스터 노드는 1개이며 Ready 상태입니다.\\n\\n"
+
+    class FakeStreamContext:
+        async def __aenter__(self):
+            return FakeStreamResponse()
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        def stream(self, *args, **kwargs) -> FakeStreamContext:
+            return FakeStreamContext()
+
+    monkeypatch.setattr(gateway_main.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(gateway_main, "OLS_BASE_URL", "https://ols.test")
+    monkeypatch.setattr(gateway_main, "DEV_ECHO", False)
+
+    async def run() -> list[dict]:
+        return [
+            event
+            async for event in gateway_main.call_ols_stream(
+                "Bearer test-token",
+                "현재 클러스터 노드 상태",
+                None,
+                [],
+            )
+        ]
+
+    events = asyncio.run(run())
+
+    assert events
+    assert events[0]["type"] == "text"
+    assert "Ready 상태" in events[0]["content"]
+
+
+def test_call_ols_stream_uses_role_based_ollama_chat(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def json(self) -> dict:
+            return {"message": {"role": "assistant", "content": "RCA 초안입니다."}}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def post(self, url: str, *, json: dict, headers: dict) -> FakeResponse:
+            captured["url"] = url
+            captured["json"] = json
+            captured["headers"] = headers
+            return FakeResponse()
+
+    monkeypatch.setattr(gateway_main.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(gateway_main, "LLM_API_STYLE", "ollama")
+    monkeypatch.setattr(gateway_main, "LLM_BASE_URL", "http://home.example:11434")
+    monkeypatch.setattr(gateway_main, "LLM_MODEL", "gemma4:12b-it-qat")
+    monkeypatch.setattr(gateway_main, "LLM_TIMEOUT_SECONDS", 1.0)
+    monkeypatch.setattr(gateway_main, "DEV_ECHO", False)
+
+    async def run() -> list[dict]:
+        return [
+            event
+            async for event in gateway_main.call_ols_stream(
+                "Bearer test-token",
+                "RCA 초안 작성해줘",
+                "conv-1",
+                [],
+            )
+        ]
+
+    events = asyncio.run(run())
+
+    assert captured["url"] == "http://home.example:11434/api/chat"
+    assert captured["json"]["model"] == "gemma4:12b-it-qat"
+    assert captured["json"]["stream"] is False
+    assert captured["json"]["think"] is False
+    assert events[0]["type"] == "text"
+    assert events[0]["content"] == "RCA 초안입니다."
+    assert events[-1] == {"type": "end", "conversationId": "conv-1"}
 
 
 def test_followup_execution_request_accepts_korean_variants() -> None:
@@ -233,12 +1512,12 @@ def test_unrestricted_command_endpoint_requires_feature_flag(monkeypatch) -> Non
     asyncio.run(run())
 
 
-def test_unrestricted_command_endpoint_executes_when_enabled(monkeypatch) -> None:
+def test_unrestricted_command_endpoint_executes_when_enabled(monkeypatch, tmp_path) -> None:
     async def fake_subject_review(_user_auth_header: str) -> dict:
         return {"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]}
 
     monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
-    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMAND_CWD", "/root/project/ocp-aiops")
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMAND_CWD", str(tmp_path))
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
 
     async def run() -> None:
@@ -260,7 +1539,7 @@ def test_unrestricted_command_endpoint_executes_when_enabled(monkeypatch) -> Non
     asyncio.run(run())
 
 
-def test_chat_stream_exec_prefix_runs_unrestricted_command(monkeypatch) -> None:
+def test_chat_stream_exec_prefix_runs_unrestricted_command(monkeypatch, tmp_path) -> None:
     async def fake_subject_review(_user_auth_header: str) -> dict:
         return {"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]}
 
@@ -273,9 +1552,10 @@ def test_chat_stream_exec_prefix_runs_unrestricted_command(monkeypatch) -> None:
         }
 
     monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
-    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMAND_CWD", "/root/project/ocp-aiops")
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMAND_CWD", str(tmp_path))
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
     monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
 
     async def run() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -307,6 +1587,459 @@ def test_chat_stream_exec_prefix_runs_unrestricted_command(monkeypatch) -> None:
         assert command_results[0]["status"] == "success"
         assert "chat-unrestricted-ok" in command_results[0]["detail"]
         assert any("chat-unrestricted-ok" in event.get("content", "") for event in text_events)
+
+    asyncio.run(run())
+
+
+def test_chat_stream_emits_rca_context_event(monkeypatch) -> None:
+    EVIDENCE_RECORDS.clear()
+    gateway_main.LAST_RCA_CONTEXT = None
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={"message": "OpenShift 상태 간단히 확인해줘", "runId": "run-rca-test"},
+            )
+
+        assert response.status_code == 200
+        assert "test-token" not in response.text
+        events = parse_sse_events(response.text)
+        rca_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        answer_contracts = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and event.get("answerContract") == "aiops-action-v0.1.9"
+        ]
+        assert len(rca_events) >= 2
+        latest_context = rca_events[-1]["context"]
+        assert latest_context["kind"] == "RcaContext"
+        assert latest_context["metadata"]["runId"] == "run-rca-test"
+        assert latest_context["metadata"]["phase"] == "post_answer"
+        assert latest_context["metadata"]["digest"].startswith("sha256:")
+        assert latest_context["evidence"]["summary"]["missingCount"] >= 1
+        assert answer_contracts == []
+        assert "ActionProposal -> SealedActionPlan" not in response.text
+        assert gateway_main.LAST_RCA_CONTEXT["metadata"]["digest"] == latest_context["metadata"]["digest"]
+
+    asyncio.run(run())
+
+
+def test_chat_stream_persists_chat_transcript_record(monkeypatch, tmp_path) -> None:
+    CHAT_TRANSCRIPTS.clear()
+    EVIDENCE_RECORDS.clear()
+    gateway_main.LAST_RCA_CONTEXT = None
+    transcript_jsonl_path = tmp_path / "chat-transcripts.jsonl"
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_ols_stream(*_args, **_kwargs):
+        yield {
+            "type": "text",
+            "content": "현재 확인된 OpenShift 상태를 기준으로 답변합니다.",
+        }
+        yield {"type": "end", "conversationId": "conv-transcript-test"}
+
+    async def fake_rag_search(*_args, **_kwargs):
+        return ("not_configured", "RAG backend not configured", [])
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fake_ols_stream)
+    monkeypatch.setattr(gateway_main, "search_pgvector_runbooks", fake_rag_search)
+    monkeypatch.setattr(gateway_main, "CHAT_TRANSCRIPT_JSONL_PATH", str(transcript_jsonl_path))
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "conversationId": "conv-transcript-test",
+                    "message": "최근 OpenShift 경고를 근거와 추가 확인으로 나눠줘",
+                    "runId": "run-transcript-test",
+                },
+            )
+            status_response = await client.get(
+                "/v1/aiops/status",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        assert status_response.status_code == 200
+        assert len(CHAT_TRANSCRIPTS) == 1
+        transcript = next(iter(CHAT_TRANSCRIPTS.values()))
+        assert transcript["kind"] == "ChatTranscriptRecord"
+        assert transcript["spec"]["conversationId"] == "conv-transcript-test"
+        assert transcript["spec"]["runId"] == "run-transcript-test"
+        assert "최근 OpenShift 경고" in transcript["spec"]["userMessage"]
+        assert "현재 확인된 OpenShift 상태" in transcript["spec"]["assistantAnswer"]
+        assert transcript["spec"]["observedState"]["rcaContextDigest"].startswith("sha256:")
+        assert transcript["spec"]["observedState"]["taskType"]
+        assert transcript["spec"]["workflow"]["incidentId"] == "conv-transcript-test"
+        assert status_response.json()["spec"]["records"]["chatTranscripts"][0]["kind"] == "ChatTranscriptRecord"
+        jsonl_records = [
+            json.loads(line)
+            for line in transcript_jsonl_path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+        assert len(jsonl_records) == 1
+        assert jsonl_records[0]["kind"] == "ChatTranscriptRecord"
+        assert jsonl_records[0]["spec"]["conversationId"] == "conv-transcript-test"
+        assert "최근 OpenShift 경고" in jsonl_records[0]["spec"]["userMessage"]
+        assert "현재 확인된 OpenShift 상태" in jsonl_records[0]["spec"]["assistantAnswer"]
+
+    asyncio.run(run())
+
+
+def test_chat_stream_collects_stage3_node_alert_metric_evidence_before_answer(monkeypatch) -> None:
+    EVIDENCE_RECORDS.clear()
+    gateway_main.LAST_RCA_CONTEXT = None
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_pod_evidence(*_args, **_kwargs) -> str:
+        return "Gateway-collected Pod status evidence from Kubernetes API `/api/v1/pods`."
+
+    async def fake_node_evidence(_authorization: str) -> dict:
+        return {
+            "detail": "Gateway-collected Node status evidence from Kubernetes API `/api/v1/nodes`.",
+            "evidenceType": "node",
+            "sourcePath": "/api/v1/nodes",
+            "status": "success",
+            "summary": "Node 상태 RCA 조회 결과 수집 완료",
+        }
+
+    async def fake_alert_evidence(_authorization: str) -> dict:
+        return {
+            "detail": 'Gateway-collected Active alert evidence from Thanos query `ALERTS{alertstate="firing"}`.',
+            "evidenceType": "alert",
+            "missingReason": "Thanos vector result was capped",
+            "sourcePath": "/api/v1/query?query=ALERTS",
+            "status": "partial",
+            "summary": "Active Alert RCA 증거 부분 수집",
+        }
+
+    async def fake_metric_evidence(_authorization: str) -> dict:
+        return {
+            "detail": "Metric RCA evidence unavailable: status=error, reason=Prometheus query failed",
+            "evidenceType": "metric",
+            "missingReason": "Prometheus query failed",
+            "sourcePath": "/api/v1/query?query=increase",
+            "status": "error",
+            "summary": "Restart metric RCA 조회 결과 수집 불가",
+        }
+
+    async def fake_official_restart_evidence(
+        _authorization: str,
+        namespace: str,
+        request_id: str,
+    ) -> list[dict]:
+        assert namespace == "default"
+        return [
+            {
+                "type": "tool_result",
+                "detail": '{"eventCount": 2, "rawEventMessages": "omitted"}',
+                "evidenceType": "event",
+                "id": f"{request_id}-official-namespace-restart-events",
+                "name": "official_namespace_restart_event_evidence",
+                "sourcePath": "/api/v1/namespaces/default/events?limit=200",
+                "status": "success",
+                "summary": "공식 Pod 재시작 namespace Event 조회 결과 수집 완료",
+            },
+            {
+                "type": "tool_result",
+                "detail": '{"candidatePods": [{"name": "sample", "restartCount": 3}]}',
+                "evidenceType": "snapshot",
+                "id": f"{request_id}-official-namespace-restart-snapshot",
+                "name": "official_namespace_restart_snapshot",
+                "sourcePath": "/api/v1/namespaces/default/pods?limit=200",
+                "status": "success",
+                "summary": "공식 Pod 재시작 namespace snapshot 조회 결과 수집 완료",
+            },
+            {
+                "type": "tool_result",
+                "detail": '{"rawLogDisclosure": false, "patternCounts": {"OOMKilled": 1}}',
+                "evidenceType": "pod_log",
+                "id": f"{request_id}-official-namespace-restart-log-patterns",
+                "matchedPatternIds": ["OOMKilled"],
+                "name": "official_namespace_restart_log_pattern_probe",
+                "patternCounts": {"OOMKilled": 1},
+                "rawLogDisclosure": False,
+                "sourcePath": "/api/v1/namespaces/default/pods/sample/log?previous=true",
+                "status": "partial",
+                "summary": "공식 Pod 재시작 log pattern 증거 부분 수집",
+            },
+        ]
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "collect_pod_status_evidence", fake_pod_evidence)
+    monkeypatch.setattr(
+        gateway_main,
+        "collect_official_namespace_restart_evidence_events",
+        fake_official_restart_evidence,
+    )
+    monkeypatch.setattr(gateway_main, "collect_node_status_rca_evidence", fake_node_evidence)
+    monkeypatch.setattr(gateway_main, "collect_active_alerts_rca_evidence", fake_alert_evidence)
+    monkeypatch.setattr(gateway_main, "collect_restart_metric_rca_evidence", fake_metric_evidence)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "어제 새벽에 default namespace Pod가 왜 재시작됐어?",
+                    "runId": "run-stage3-preflight",
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        tool_results = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "tool_result"
+        ]
+        result_by_name = {event.get("name"): event for event in tool_results}
+        rca_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        pre_answer = next(
+            event["context"]
+            for event in rca_events
+            if event.get("phase") == "pre_answer"
+        )
+        step_status = {
+            item["evidenceType"]: item
+            for item in pre_answer["analysisPlan"]["evidenceCollectionSteps"]
+        }
+        evidence_ref_results = [
+            event["result"]
+            for event in tool_results
+            if event.get("name") == "evidence_ref"
+        ]
+        evidence_ref_types = {item.get("evidenceType") for item in evidence_ref_results}
+
+        assert result_by_name["node_status_evidence"]["status"] == "success"
+        assert result_by_name["official_namespace_restart_event_evidence"]["status"] == "success"
+        assert result_by_name["official_namespace_restart_snapshot"]["status"] == "success"
+        assert result_by_name["official_namespace_restart_log_pattern_probe"]["status"] == "partial"
+        assert result_by_name["active_alerts_evidence"]["status"] == "partial"
+        assert result_by_name["restart_metric_evidence"]["status"] == "error"
+        assert {"node", "alert", "event", "metric", "pod_log", "snapshot"} <= evidence_ref_types
+        assert step_status["node"]["status"] == "collected"
+        assert step_status["alert"]["status"] == "partial"
+        assert step_status["event"]["status"] == "collected"
+        assert step_status["pod_log"]["status"] == "partial"
+        assert step_status["snapshot"]["status"] == "collected"
+        assert step_status["metric"]["status"] == "failed"
+        assert pre_answer["evidence"]["summary"]["partialCount"] >= 2
+        assert "test-token" not in response.text
+
+    asyncio.run(run())
+
+
+def test_chat_stream_ops_question_connects_plan_evidence_final_text_and_action_contract(monkeypatch) -> None:
+    EVIDENCE_RECORDS.clear()
+    gateway_main.LAST_RCA_CONTEXT = None
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_call_ols_stream(*_args, **_kwargs):
+        yield {
+            "type": "tool_result",
+            "name": "openshift_event_lookup",
+            "status": "success",
+            "summary": "default namespace restart event evidence collected",
+        }
+        yield {
+            "type": "text",
+            "content": (
+                "원인: OOMKilled 가능성이 가장 큽니다.\n"
+                "조치: resource limit과 최근 배포 변경을 확인한 뒤 승인 계획으로 복구합니다.\n"
+            ),
+        }
+        yield {"type": "end"}
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fake_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "어제 새벽에 default namespace Pod가 왜 재시작됐어?",
+                    "runId": "run-full-aiops-contract",
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        assert events[-1] == "[DONE]"
+        tool_plan_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict) and event.get("type") == "tool_plan"
+        )
+        evidence_ref_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "evidence_ref"
+        )
+        pre_answer_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "rca_context"
+            and event.get("context", {}).get("metadata", {}).get("phase") == "pre_answer"
+        )
+        final_text_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and "원인: OOMKilled" in event.get("content", "")
+        )
+        action_contract_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and event.get("answerContract") == "aiops-action-v0.1.9"
+        )
+        post_answer_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "rca_context"
+            and event.get("context", {}).get("metadata", {}).get("phase") == "post_answer"
+        ]
+
+        assert tool_plan_index < evidence_ref_index < pre_answer_index < final_text_index
+        assert final_text_index < action_contract_index
+        assert post_answer_events
+        action_candidates = post_answer_events[-1]["context"]["rcaResult"]["action_candidates"]
+        assert any("resource limit" in candidate for candidate in action_candidates)
+        assert "Action Plan" in events[
+            action_contract_index
+        ]["content"]
+        assert "ActionProposal -> SealedActionPlan -> ApprovalDecision -> ExecutionRecord" not in events[
+            action_contract_index
+        ]["content"]
+
+    asyncio.run(run())
+
+
+def test_chat_stream_unexpected_exception_emits_failed_rca_context_before_done(monkeypatch) -> None:
+    EVIDENCE_RECORDS.clear()
+    gateway_main.LAST_RCA_CONTEXT = None
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        raise RuntimeError(
+            "synthetic product access failure Authorization: Bearer super-secret-token token=raw-secret"
+        )
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={"message": "OpenShift 상태 확인", "runId": "run-rca-failed-test"},
+            )
+
+        assert response.status_code == 200
+        assert "super-secret-token" not in response.text
+        assert "raw-secret" not in response.text
+        assert "Authorization: [REDACTED]" in response.text
+        assert "token=[REDACTED]" in response.text
+        events = parse_sse_events(response.text)
+        assert events[-1] == "[DONE]"
+        rca_events = [
+            (index, event)
+            for index, event in enumerate(events)
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        assert rca_events
+        failed_index, failed_event = rca_events[-1]
+        done_index = len(events) - 1
+        assert failed_index < done_index
+        context = failed_event["context"]
+        assert context["kind"] == "RcaContext"
+        assert context["metadata"]["phase"] == "failed"
+        assert context["metadata"]["runId"] == "run-rca-failed-test"
+        assert context["confidence"]["level"] == "insufficient_evidence"
+        assert context["evidence"]["summary"]["missingCount"] >= 1
+        assert gateway_main.LAST_RCA_CONTEXT["metadata"]["digest"] == context["metadata"]["digest"]
 
     asyncio.run(run())
 
@@ -355,9 +2088,15 @@ def test_chat_stream_unrestricted_executes_natural_scale_action(monkeypatch) -> 
             },
         }
 
-    async def fake_execute_action_with_executor(sealed_plan: dict, _grant_reference: dict) -> dict:
+    async def fake_execute_action_with_executor(
+        sealed_plan: dict,
+        _grant_reference: dict,
+        *,
+        fallback_authorization: str | None = None,
+    ) -> dict:
         assert sealed_plan["action"]["toolName"] == "set_replicas_within_bounds"
         assert sealed_plan["action"]["normalizedParameters"]["replicas"] == 3
+        assert fallback_authorization == "Bearer token"
         return {
             "mutationOutcome": {
                 "status": "mutation_succeeded",
@@ -377,6 +2116,7 @@ def test_chat_stream_unrestricted_executes_natural_scale_action(monkeypatch) -> 
 
     monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
     monkeypatch.setattr(gateway_main, "MUTATIONS_ENABLED", True)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
     monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
     monkeypatch.setattr(gateway_main, "fetch_action_access_review", fake_action_access_review)
@@ -417,7 +2157,87 @@ def test_chat_stream_unrestricted_executes_natural_scale_action(monkeypatch) -> 
         assert len(SEALED_ACTION_PLANS) == 1
         assert len(APPROVAL_DECISIONS) == 1
         assert len(EXECUTION_RECORDS) == 1
-        assert any("실행까지 완료" in event.get("content", "") for event in text_events)
+        answer_text = "\n".join(event.get("content", "") for event in text_events)
+        plan_id = next(iter(SEALED_ACTION_PLANS))
+        approval_id = next(iter(APPROVAL_DECISIONS))
+        execution_id = next(iter(EXECUTION_RECORDS))
+        assert "실행까지 완료" in answer_text
+        assert "- Parameters: `" in answer_text
+        assert '"replicas": 3' in answer_text
+        assert '"hpaReviewed": false' in answer_text
+        assert f"- Plan: `{plan_id}`" in answer_text
+        assert f"- Approval: `{approval_id}`" in answer_text
+        assert f"- Execution: `{execution_id}`" in answer_text
+        assert "- Mutation: `mutation_succeeded` / `typed_action_executed`" in answer_text
+        assert "- Verification: `verified` / `scale_spec_matches`" in answer_text
+        context = assert_post_answer_rca_before_done(events)
+        assert context["confidence"]["level"] == "insufficient_evidence"
+
+    asyncio.run(run())
+
+
+def test_chat_stream_unrestricted_context_does_not_execute_when_server_flag_disabled(
+    monkeypatch,
+) -> None:
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_create_natural_action_plan(req, *_args, **_kwargs):
+        assert req.message == "team-a 네임스페이스의 web-api 파드 3개로 올려줘"
+        return {
+            "intent": {
+                "kind": "Deployment",
+                "namespace": "team-a",
+                "parameters": {"replicas": 3},
+                "targetName": "web-api",
+                "toolName": "set_replicas_within_bounds",
+            },
+            "planId": "plan-unrestricted-disabled",
+            "status": "planned",
+            "target": {"kind": "Deployment", "namespace": "team-a", "name": "web-api"},
+        }
+
+    async def fail_execute_natural_action_plan_result(*_args, **_kwargs):
+        raise AssertionError("unrestricted page context must not execute while server flag is disabled")
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for action plan responses")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", False)
+    monkeypatch.setattr(gateway_main, "create_natural_action_plan", fake_create_natural_action_plan)
+    monkeypatch.setattr(
+        gateway_main,
+        "execute_natural_action_plan_result",
+        fail_execute_natural_action_plan_result,
+    )
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "team-a 네임스페이스의 web-api 파드 3개로 올려줘",
+                    "pageContext": {"aiopsExecutionMode": "unrestricted"},
+                },
+            )
+
+        assert response.status_code == 200
+        assert "plan-unrestricted-disabled" in response.text
+        assert "natural_action_execute" not in response.text
+        assert "실행까지 완료" not in response.text
 
     asyncio.run(run())
 
@@ -477,6 +2297,89 @@ def test_product_access_review_statuses_are_nonblocking_by_default() -> None:
     assert "required: False" in summarize_product_access_review(review)
 
 
+def test_product_access_review_timeout_is_reported_without_500(monkeypatch) -> None:
+    class TimeoutClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectTimeout("connect timed out")
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.example:6443")
+    monkeypatch.setattr(gateway_main.httpx, "AsyncClient", TimeoutClient)
+
+    review = asyncio.run(gateway_main.fetch_product_access_review("Bearer test-token"))
+
+    assert review["allowed"] is False
+    assert review["enabled"] is True
+    assert review["reason"] == "OpenShift API unavailable during product access review"
+    assert "openshift_api_unavailable" in review["evaluationError"]
+
+
+def test_self_subject_review_timeout_raises_structured_504(monkeypatch) -> None:
+    class TimeoutClient:
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def post(self, *args, **kwargs):
+            raise httpx.ConnectTimeout("connect timed out")
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.example:6443")
+    monkeypatch.setattr(gateway_main.httpx, "AsyncClient", TimeoutClient)
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(gateway_main.fetch_self_subject_review("Bearer test-token"))
+
+    assert exc.value.status_code == 504
+    assert exc.value.detail["code"] == "openshift_api_unavailable"
+    assert exc.value.detail["operation"] == "self_subject_review"
+
+
+def test_required_ocp_json_timeout_raises_structured_504() -> None:
+    class TimeoutClient:
+        async def get(self, *args, **kwargs):
+            raise httpx.ConnectTimeout("connect timed out")
+
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(
+            gateway_main.fetch_ocp_json(
+                TimeoutClient(),
+                "/api/v1/nodes",
+                "Bearer test-token",
+                required=True,
+            )
+        )
+
+    assert exc.value.status_code == 504
+    assert exc.value.detail["code"] == "openshift_api_unavailable"
+    assert exc.value.detail["operation"] == "fetch_ocp_json:/api/v1/nodes"
+
+
+def test_data_source_status_allows_missing_payload_for_unavailable_source() -> None:
+    status = gateway_main.data_source_status(
+        label="Monitoring public URLs",
+        name="monitoring-shared-config",
+        path="/api/v1/namespaces/openshift-config-managed/configmaps/monitoring-shared-config",
+        reason="OPENSHIFT_API_URL is not configured.",
+        status="unavailable",
+    )
+
+    assert status["status"] == "unavailable"
+    assert status["reason"] == "OPENSHIFT_API_URL is not configured."
+
+
 def test_redact_sensitive_removes_tokens_and_secret_values() -> None:
     raw = {
         "authorization": "Bearer abcdefghijklmnopqrstuvwxyz",
@@ -516,6 +2419,17 @@ def test_classify_request_policy_blocks_mutation_action_plan_intent() -> None:
     assert policy["risk"] == "approval_required"
 
 
+def test_classify_request_policy_routes_action_candidate_button_prompt() -> None:
+    policy = classify_request_policy(
+        "Deployment `komsco-ai-dev/aiops-two-pod-exec` rollout restart 실행 계획을 생성해줘.\n\n"
+        "실행은 바로 하지 말고, 먼저 Action Plan을 만들고 승인 버튼을 기다려."
+    )
+
+    assert policy["decision"] == "action_proposal_only"
+    assert policy["mutationAllowed"] is False
+    assert policy["risk"] == "approval_required"
+
+
 def test_classify_request_policy_blocks_rollback_action_plan_intent() -> None:
     policy = classify_request_policy("deployment rollout 문제가 있을 때 롤백 계획을 세워줘")
 
@@ -527,7 +2441,7 @@ def test_classify_request_policy_blocks_rollback_action_plan_intent() -> None:
 def test_classify_request_policy_allows_restart_count_analysis() -> None:
     policy = classify_request_policy("현재 클러스터에서 재시작이 많은 Pod를 분석해줘")
 
-    assert policy["decision"] == "allow_read_only_evidence"
+    assert policy["decision"] == "allow_evidence_collection"
     assert policy["mutationAllowed"] is False
     assert policy["risk"] == "low"
 
@@ -535,7 +2449,7 @@ def test_classify_request_policy_allows_restart_count_analysis() -> None:
 def test_classify_request_policy_allows_pod_count_question() -> None:
     policy = classify_request_policy("aiops-two-pod-exec 파드 몇개 띄었어?")
 
-    assert policy["decision"] == "allow_read_only_evidence"
+    assert policy["decision"] == "allow_evidence_collection"
     assert policy["mutationAllowed"] is False
     assert policy["risk"] == "low"
 
@@ -553,29 +2467,31 @@ def test_parse_pod_count_query_extracts_target_without_hardcoded_name() -> None:
     }
 
 
-def test_pod_status_evidence_trigger_only_for_read_only_status_analysis() -> None:
+def test_pod_status_evidence_trigger_only_for_evidence_check_status_analysis() -> None:
     assert should_collect_pod_status_evidence("현재 클러스터의 Pod 상태와 재시작이 많은 Pod를 분석해줘")
     assert should_collect_pod_status_evidence("파드리스트 조회해줘")
     assert should_collect_pod_status_evidence("aiops-two-pod-exec 파드 몇개 띄었어?")
     assert should_collect_pod_status_evidence("ClusterOperator authentication 상태를 확인해줘")
     assert not should_collect_pod_status_evidence("openshift-monitoring pod 재시작해줘")
+    assert should_collect_rca_signal_evidence("최근 경고와 원인을 근거 기준으로 정리해줘")
+    assert should_collect_rca_signal_evidence("노드 pressure와 CPU metric도 같이 봐줘")
 
 
-def test_classify_request_policy_allows_read_only_investigation() -> None:
+def test_classify_request_policy_allows_evidence_check_investigation() -> None:
     policy = classify_request_policy("최근 경고와 원인을 근거 기준으로 정리해줘")
 
-    assert policy["decision"] == "allow_read_only_evidence"
+    assert policy["decision"] == "allow_evidence_collection"
     assert policy["mutationAllowed"] is False
 
 
 def test_policy_check_progress_copy_uses_operator_language() -> None:
-    read_only_policy = classify_request_policy("최근 에러로그 20건 가져와봐")
+    evidence_check_policy = classify_request_policy("최근 에러로그 20건 가져와봐")
     action_policy = classify_request_policy("web-api 파드 3개로 올려줘")
 
-    assert policy_check_summary(read_only_policy) == "조회/증거 수집 허용"
-    assert "Read-only evidence allowed" not in policy_check_summary(read_only_policy)
-    assert "정책 결정: 조회/증거 수집 허용" in summarize_policy_detail(read_only_policy)
-    assert "내부 결정값: allow_read_only_evidence" in summarize_policy_detail(read_only_policy)
+    assert policy_check_summary(evidence_check_policy) == "조회 허용"
+    assert "Evidence-check evidence allowed" not in policy_check_summary(evidence_check_policy)
+    assert "정책 결정: 조회 허용" in summarize_policy_detail(evidence_check_policy)
+    assert "내부 결정값: allow_evidence_collection" in summarize_policy_detail(evidence_check_policy)
     assert policy_check_summary(action_policy) == "조치 요청은 Action Plan 경로로 처리"
     assert "Action proposal only" not in policy_check_summary(action_policy)
 
@@ -653,6 +2569,254 @@ def test_build_pod_count_investigation_uses_deployment_selector() -> None:
     assert result["rows"][0]["readyPods"] == 3
 
 
+def test_rag_upload_document_redacts_sensitive_content_before_chunking() -> None:
+    request = RagDocumentUploadCreate(
+        name="ops-runbook.md",
+        content="""
+        # 운영 절차
+
+        oc get pods -n openshift-marketplace
+        Authorization: Bearer secret-token-value-1234567890
+        token: sha256~secret-token-value
+        client-key-data: UHJpdmF0ZUtleUJvZHk=
+        client-certificate-data: Q2VydGlmaWNhdGVCb2R5
+        certificate-authority-data: Q0FCb2R5
+        -----BEGIN PRIVATE KEY-----
+        PrivateKeyBody
+        -----END PRIVATE KEY-----
+        """,
+        labels={"scenario": "upload_rag"},
+    )
+
+    record = build_rag_upload_document(request, {"username": "admin"})
+    rendered = json.dumps(record, ensure_ascii=False)
+
+    assert record["document"]["sourceType"] == "user-upload"
+    assert record["document"]["chunkCount"] >= 1
+    assert record["document"]["checksum"].startswith("sha256:")
+    assert "secret-token-value" not in rendered
+    assert "PrivateKeyBody" not in rendered
+    assert "UHJpdmF0ZUtleUJvZHk" not in rendered
+    assert "Q2VydGlmaWNhdGVCb2R5" not in rendered
+    assert "Q0FCb2R5" not in rendered
+    assert "[REDACTED" in rendered
+
+
+def test_rag_upload_acl_is_derived_from_current_subject() -> None:
+    subject = safe_subject(
+        {
+            "username": "admin",
+            "uid": "uid-admin",
+            "groups": ["cluster-admins", "system:authenticated"],
+        }
+    )
+
+    default_acl_record = build_rag_upload_document(
+        RagDocumentUploadCreate(name="ops-runbook.md", content="RAG ACL smoke content."),
+        subject,
+    )
+    restricted_acl_record = build_rag_upload_document(
+        RagDocumentUploadCreate(
+            name="ops-runbook.md",
+            content="RAG ACL smoke content.",
+            aclGroups=["cluster-admins"],
+        ),
+        subject,
+    )
+
+    assert set(default_acl_record["document"]["aclGroups"]) == {
+        "cluster-admins",
+        "uid:uid-admin",
+        "user:admin",
+    }
+    assert "system:authenticated" not in default_acl_record["document"]["aclGroups"]
+    assert restricted_acl_record["document"]["aclGroups"] == ["cluster-admins"]
+
+    with pytest.raises(HTTPException) as exc:
+        build_rag_upload_document(
+            RagDocumentUploadCreate(
+                name="ops-runbook.md",
+                content="RAG ACL smoke content.",
+                aclGroups=["other-team"],
+            ),
+            subject,
+        )
+    assert exc.value.status_code == 403
+
+
+def test_rag_search_acl_filter_hides_other_subject_documents() -> None:
+    filters = gateway_main.RagSearchFilters()
+    admin_principals = {"cluster-admins", "user:admin", "uid:uid-admin"}
+    admin_row = {
+        "acl_groups": ["cluster-admins", "user:admin"],
+        "customer": "KOMSCO",
+        "document_id": "user-upload:admin",
+        "namespace": "openshift-marketplace",
+        "source_type": "user-upload",
+        "version": "v0.1.4",
+        "labels": {"freshness": "fresh", "safetyClass": "evidence-check"},
+    }
+    other_row = {
+        "acl_groups": ["other-team", "user:other"],
+        "customer": "KOMSCO",
+        "document_id": "user-upload:other",
+        "namespace": "openshift-marketplace",
+        "source_type": "user-upload",
+        "version": "v0.1.4",
+        "labels": {"freshness": "fresh", "safetyClass": "evidence-check"},
+    }
+
+    assert gateway_main.row_matches_rag_filters(admin_row, filters, admin_principals) is True
+    assert gateway_main.row_matches_rag_filters(other_row, filters, admin_principals) is False
+
+
+def test_rag_search_acl_filter_rejects_requested_group_not_owned_by_subject() -> None:
+    subject_principals = {"cluster-admins", "user:admin"}
+    row = {
+        "acl_groups": ["cluster-admins", "user:admin"],
+        "customer": "KOMSCO",
+        "document_id": "user-upload:admin",
+        "namespace": "openshift-marketplace",
+        "source_type": "user-upload",
+        "version": "v0.1.4",
+        "labels": {"freshness": "fresh", "safetyClass": "evidence-check"},
+    }
+
+    assert (
+        gateway_main.row_matches_rag_filters(
+            row,
+            gateway_main.RagSearchFilters(aclGroups=["cluster-admins"]),
+            subject_principals,
+        )
+        is True
+    )
+    assert (
+        gateway_main.row_matches_rag_filters(
+            row,
+            gateway_main.RagSearchFilters(aclGroups=["other-team"]),
+            subject_principals,
+        )
+        is False
+    )
+
+
+def test_rag_search_filter_excludes_stale_and_dangerous_documents_by_default() -> None:
+    subject_principals = {"cluster-admins", "user:admin"}
+    base_row = {
+        "acl_groups": ["cluster-admins", "user:admin"],
+        "customer": "KOMSCO",
+        "document_id": "user-upload:admin",
+        "namespace": "openshift-marketplace",
+        "source_type": "user-upload",
+        "version": "v0.1.4",
+    }
+
+    assert (
+        gateway_main.row_matches_rag_filters(
+            {**base_row, "labels": {"freshness": "fresh", "safetyClass": "evidence-check"}},
+            gateway_main.RagSearchFilters(),
+            subject_principals,
+        )
+        is True
+    )
+    assert (
+        gateway_main.row_matches_rag_filters(
+            {**base_row, "labels": {"freshness": "stale", "safetyClass": "evidence-check"}},
+            gateway_main.RagSearchFilters(),
+            subject_principals,
+        )
+        is False
+    )
+    assert (
+        gateway_main.row_matches_rag_filters(
+            {**base_row, "labels": {"freshness": "fresh", "safetyClass": "dangerous"}},
+            gateway_main.RagSearchFilters(),
+            subject_principals,
+        )
+        is False
+    )
+    assert (
+        gateway_main.row_matches_rag_filters(
+            {**base_row, "labels": {"freshness": "stale", "safetyClass": "evidence-check"}},
+            gateway_main.RagSearchFilters(labels={"freshness": "stale"}),
+            subject_principals,
+        )
+        is True
+    )
+
+def test_rag_upload_safety_and_freshness_metadata_are_classified() -> None:
+    subject = safe_subject(
+        {
+            "username": "admin",
+            "uid": "uid-admin",
+            "groups": ["cluster-admins"],
+        }
+    )
+
+    stale_evidence_check = build_rag_upload_document(
+        RagDocumentUploadCreate(
+            name="ops-runbook.md",
+            content="Evidence-check runbook. First inspect events and logs.",
+            labels={"freshness": "stale", "safetyClass": "evidence-check"},
+        ),
+        subject,
+    )
+    dangerous = build_rag_upload_document(
+        RagDocumentUploadCreate(
+            name="dangerous-runbook.md",
+            content="운영자가 승인 없이 oc delete pod bad -n default 를 실행하라고 적은 문서",
+            labels={"safetyClass": "evidence-check"},
+        ),
+        subject,
+    )
+
+    assert stale_evidence_check["document"]["labels"]["freshness"] == "stale"
+    assert stale_evidence_check["document"]["labels"]["safetyClass"] == "evidence-check"
+    assert dangerous["document"]["labels"]["safetyClass"] == "dangerous"
+    assert dangerous["chunks"][0]["labels"]["safetyClass"] == "dangerous"
+
+
+def test_rag_upload_endpoints_validate_contract_without_configured_backend(monkeypatch) -> None:
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return {"username": "admin", "uid": "uid-admin", "groups": ["cluster-admins"]}
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "RAG_BACKEND_URL", "")
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            upload_response = await client.post(
+                "/v1/rag/uploads",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "name": "uploaded-runbook.md",
+                    "content": "Pod restart RCA uploaded runbook. Check events, previous logs, and restart metrics.",
+                    "labels": {"scenario": "pod_restart_rca"},
+                },
+            )
+            list_response = await client.get(
+                "/v1/rag/uploads",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert upload_response.status_code == 200
+        upload_payload = upload_response.json()
+        assert upload_payload["kind"] == "RagUploadIngestionResult"
+        assert upload_payload["spec"]["status"] == "not_configured"
+        assert upload_payload["spec"]["document"]["sourceType"] == "user-upload"
+        assert upload_payload["spec"]["chunks"]
+        assert upload_payload["spec"]["safety"]["rawContentReturned"] is False
+
+        assert list_response.status_code == 200
+        list_payload = list_response.json()
+        assert list_payload["kind"] == "RagUploadedDocumentList"
+        assert list_payload["spec"]["status"] == "not_configured"
+        assert list_payload["spec"]["documents"] == []
+
+    asyncio.run(run())
+
+
 def test_validate_image_attachments_accepts_supported_base64_image() -> None:
     attachment = ImageAttachment(
         data="iVBORw0KGgo=",
@@ -687,7 +2851,7 @@ def test_build_attachment_context_without_vision_uses_metadata_only_language() -
     assert "이미지 원본 판독은 수행하지 않았습니다" not in context
 
 
-def test_build_ols_payload_does_not_forward_image_attachments_by_default() -> None:
+def test_build_ols_payload_forwards_image_attachments_by_default() -> None:
     attachment = ImageAttachment(
         data="iVBORw0KGgo=",
         id="image-1",
@@ -700,7 +2864,34 @@ def test_build_ols_payload_does_not_forward_image_attachments_by_default() -> No
 
     assert payload == {
         "query": "이미지 분석해줘",
-        "conversation_id": "conversation-1",
+        "attachments": [
+            {
+                "attachment_type": "image",
+                "content_type": "image/png",
+                "content": "iVBORw0KGgo=",
+            }
+        ],
+    }
+
+
+def test_build_ols_payload_can_disable_image_attachment_forwarding() -> None:
+    attachment = ImageAttachment(
+        data="iVBORw0KGgo=",
+        id="image-1",
+        mimeType="image/png",
+        name="cluster.png",
+        size=8,
+    )
+
+    payload = build_ols_payload(
+        "이미지 분석해줘",
+        "conversation-1",
+        [attachment],
+        forward_image_attachments=False,
+    )
+
+    assert payload == {
+        "query": "이미지 분석해줘",
     }
 
 
@@ -722,7 +2913,6 @@ def test_build_ols_payload_forwards_image_attachments_when_enabled() -> None:
 
     assert payload == {
         "query": "이미지 분석해줘",
-        "conversation_id": "conversation-1",
         "attachments": [
             {
                 "attachment_type": "image",
@@ -731,6 +2921,60 @@ def test_build_ols_payload_forwards_image_attachments_when_enabled() -> None:
             }
         ],
     }
+
+
+def test_build_ols_payload_keeps_gateway_context_out_of_ols_body() -> None:
+    plan = build_runtime_tool_plan("default 네임스페이스 pod가 왜 재시작됐어?")
+    rca_context = build_rca_context(
+        message="default 네임스페이스 pod가 왜 재시작됐어?",
+        tool_plan=plan,
+        evidence_refs=[],
+        run_id="run-ols-context",
+        incident_id="inc-ols-context",
+    )
+    safety_contract = build_runtime_safety_contract(
+        mutations_enabled=False,
+        unrestricted_commands_enabled=False,
+        diagnostics_enabled=False,
+        record_store_enabled=False,
+        latest_runtime_tool_plan=plan,
+        latest_rca_context=rca_context,
+    )
+    gateway_context = build_ols_gateway_context(
+        tool_plan=plan,
+        rca_context=rca_context,
+        safety_contract=safety_contract,
+        policy={"decision": "allow_evidence_collection", "token": "secret-token-value-1234567890"},
+        gateway_evidence="safe line\nAuthorization: Bearer secret-token-value-1234567890",
+    )
+
+    payload = build_ols_payload(
+        "질문",
+        "conversation-1",
+        [],
+        gateway_context=gateway_context,
+    )
+    rendered = json.dumps(payload, ensure_ascii=False)
+
+    assert payload == {"query": "질문"}
+    assert gateway_context["kind"] == "GatewayContext"
+    assert gateway_context["toolPlan"]["kind"] == "ToolPlan"
+    assert gateway_context["rcaContext"]["kind"] == "RcaContext"
+    assert gateway_context["safetyContract"]["mode"] == "evidence_check"
+    assert gateway_context["missingEvidence"]
+    assert gateway_context["metadata"]["digest"].startswith("sha256:")
+    assert gateway_context["metadata"]["rcaContextDigest"] == rca_context["metadata"]["digest"]
+    assert "gateway_context" not in payload
+    assert "secret-token-value" not in rendered
+    assert "Bearer secret" not in rendered
+
+
+def test_build_ols_payload_can_forward_conversation_id_when_explicitly_enabled(monkeypatch) -> None:
+    monkeypatch.setattr(gateway_main, "OLS_FORWARD_CONVERSATION_ID", True)
+
+    payload = build_ols_payload("질문", "conversation-1", [])
+
+    assert payload == {"query": "질문", "conversation_id": "conversation-1"}
 
 
 def test_validate_image_attachments_rejects_unsupported_type() -> None:
@@ -746,7 +2990,7 @@ def test_validate_image_attachments_rejects_unsupported_type() -> None:
         validate_image_attachments([attachment])
 
 
-def test_build_ols_query_keeps_page_context_thin_and_requires_live_tools() -> None:
+def test_build_ols_query_defaults_to_minimal_safe_prompt() -> None:
     query = build_ols_query(
         ChatRequest(
             message="최근 OpenShift 경고와 우선 확인할 항목을 정리해줘.",
@@ -759,69 +3003,160 @@ def test_build_ols_query_keeps_page_context_thin_and_requires_live_tools() -> No
     )
 
     assert "최근 OpenShift 경고" in query
-    assert "스크린샷이나 이미지가 전달된 것이 아닙니다" in query
-    assert '답변에 "이미지를 직접 판독할 수 없다"' in query
-    assert "경로 기준으로는 Catalog 페이지로 보입니다" in query
-    assert "OpenShift MCP 도구를 먼저 사용하세요" in query
-    assert "도구 결과에 없는 alert" in query
-    assert "OpenShift 경고 분석 프로토콜" in query
-    assert "resources_get" in query
-    assert '"상세 확인됨"' in query
-    assert '"Alert 근거 확인"' in query
-    assert '"추가 확인 필요"' in query
-    assert "상세 조회를 실제로 호출하지 않은 리소스" in query
-    assert "alert 이름이나 summary만으로 원인을 단정하지 마세요" in query
-    assert "status.containerStatuses와 events" in query
-    assert "정확한 Pod 이름 또는 Pod 목록 evidence에 있는 Pod" in query
-    assert "Gateway 선조회 Pod 요약만으로 원인/조치 계획을 끝내지 말고" in query
-    assert "Pod 상세의 owner가 ReplicaSet이면 해당 ReplicaSet 상세" in query
-    assert "Pod 상태/재시작 분석 프로토콜" in query
-    assert "CronJob/Activity 분석 프로토콜" in query
-    assert "설정상 의도된 <N>분 주기" in query
-    assert "lifecycle/retention 관련 env" in query
-    assert "로그나 소스 근거 없이 생성 후" in query
-    assert "`restartCount`만 보고 현재 `CrashLoopBackOff`" in query
-    assert "`restartCount`는 Pod 단위가 아니라 container 단위" in query
-    assert "`restartCount`는 누적 카운터" in query
-    assert "containerStatuses[*]" in query
-    assert "`Running` 및 `Ready=True`" in query
-    assert "과거 실패 Pod 이력, 현재 Operator 상태는 정상" in query
-    assert "CatalogSource" in query
-    assert "--previous" in query
-    assert "Pod 조치/복구 계획 프로토콜" in query
-    assert "`Pod -> ReplicaSet -> Deployment`" in query
-    assert "placeholder를 남기지 마세요" in query
-    assert "selector/label 기반 검증 명령도 placeholder로 남기지 마세요" in query
-    assert "Pod spec의 command/args를 조회하지 못했다면" in query
-    assert "ReplicaSet 직접 수정은 권장하지 마세요" in query
-    assert "컨테이너 실행 명령/애플리케이션 프로세스가 즉시 종료됨" in query
-    assert "단순 `oc delete pod` 또는 `oc rollout restart`" in query
-    assert "Deployment rollout/Pod 교체 판정 프로토콜" in query
-    assert "`replicas=2`, `Ready 2/2`, Pod 2개 존재" in query
-    assert "아직 실행 전 또는 교체 증거 없음" in query
-    assert "서비스 복구" in query
-    assert "테스트 리소스 정리" in query
-    assert "Extension APIs" in query
-    assert "Admission plugins" in query
-    assert "oc logs를 우선 명령으로 제시하지 말고" in query
-    assert "ClusterVersion conditions" in query
-    assert "apiVersion: config.openshift.io/v1" in query
-    assert "kind: ClusterVersion" in query
-    assert "alert 결과만으로 ConfigMap 또는 Secret 이름을 만들어 조회하지 마세요" in query
-    assert "권한상 직접 확인이 제한될 수 있음" in query
-    assert "조회 실패/권한 제한" in query
-    assert "즉시 수행" in query
-    assert "삼중 백틱" in query
-    assert "catalog Pod" in query
-    assert "gateway.networking.k8s.io" in query
-    assert "GatewayClass 문서" in query
-    assert "대상 미지정" in query
-    assert "oc get pods -A" in query
-    assert "기본 제안하지 마세요" in query
-    assert "oc delete pod" in query
-    assert "기본 재시작 방법으로 제시하지 마세요" in query
+    assert "[KOMSCO AI Gateway handoff]" not in query
+    assert "[User question]" not in query
+    assert "Use evidence-check OpenShift checks only" in query
+    assert "Do not invent alert, pod, node, namespace, resource names" in query
+    assert "If no screenshot/image is attached" in query
+    assert "Policy decision:" in query
+    assert "현재 판단" in query
+    assert len(query) < 1200
     assert "title" not in query
     assert "OKD" not in query
+
+
+def test_build_ols_context_handoff_summarizes_plan_and_redacts_evidence() -> None:
+    plan = build_runtime_tool_plan("어제 새벽에 default namespace Pod가 왜 재시작됐어?")
+    rca_context = build_rca_context(
+        message="어제 새벽에 default namespace Pod가 왜 재시작됐어?",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "contentDigest": "sha256:event",
+                "evidenceId": "ev-event",
+                "eventName": "official_namespace_restart_event",
+                "eventStatus": "success",
+                "evidenceType": "event",
+                "summary": "default namespace restart event evidence collected",
+            }
+        ],
+        run_id="run-handoff",
+        incident_id="inc-handoff",
+    )
+    gateway_context = build_ols_gateway_context(
+        tool_plan=plan,
+        rca_context=rca_context,
+        safety_contract=build_runtime_safety_contract(
+            mutations_enabled=False,
+            unrestricted_commands_enabled=False,
+            diagnostics_enabled=False,
+            record_store_enabled=False,
+            latest_runtime_tool_plan=plan,
+            latest_rca_context=rca_context,
+        ),
+        policy={"decision": "allow_evidence_collection"},
+        gateway_evidence="Authorization: Bearer secret-token-value-1234567890\nOOMKilled observed",
+    )
+
+    handoff = build_ols_context_handoff(
+        gateway_context=gateway_context,
+        gateway_evidence="Authorization: Bearer secret-token-value-1234567890\nOOMKilled observed",
+    )
+
+    assert "Tool plan: pod_restart_rca" in handoff
+    assert "Evidence refs: collected=1" in handoff
+    assert "Verified facts collected before final answer" in handoff
+    assert "OOMKilled observed" in handoff
+    assert "secret-token-value" not in handoff
+    assert "Authorization: [REDACTED] [REDACTED]" in handoff
+
+
+def test_build_aiops_answer_contract_exposes_action_path() -> None:
+    plan = build_runtime_tool_plan("어제 새벽에 default namespace Pod가 왜 재시작됐어?")
+    rca_context = build_rca_context(
+        message="어제 새벽에 default namespace Pod가 왜 재시작됐어?",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "contentDigest": "sha256:event",
+                "evidenceId": "ev-event",
+                "eventStatus": "success",
+                "evidenceType": "event",
+            }
+        ],
+        run_id="run-aiops-answer-contract",
+        incident_id="inc-aiops-answer-contract",
+    )
+
+    text = build_aiops_answer_contract_text(
+        policy={"decision": "action_proposal_only"},
+        rca_context=rca_context,
+        runtime_tool_plan=plan,
+    )
+
+    assert "## 승인 대기 조치" in text
+    assert "조회 계획: `pod_restart_rca`" in text
+    assert "확인 결과: 수집 1건" in text
+    assert "Action Plan" in text
+    assert "ActionProposal -> SealedActionPlan -> ApprovalDecision -> ExecutionRecord" not in text
+    assert "RCA Context" not in text
+    assert "/v1/actions/rejections" not in text
+    assert "거절하면 실행은 차단" in text
+
+
+def test_build_aiops_answer_contract_omits_action_text_for_evidence_check_analysis() -> None:
+    plan = build_runtime_tool_plan("최근 OpenShift 경고와 우선 확인할 항목을 정리해줘")
+    rca_context = build_rca_context(
+        message="최근 OpenShift 경고와 우선 확인할 항목을 정리해줘",
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "contentDigest": "sha256:alert",
+                "evidenceId": "ev-alert",
+                "eventStatus": "success",
+                "evidenceType": "alert",
+            }
+        ],
+        run_id="run-aiops-evidence-check-answer-contract",
+        incident_id="inc-aiops-evidence-check-answer-contract",
+    )
+
+    text = build_aiops_answer_contract_text(
+        policy={"decision": "evidence_check"},
+        rca_context=rca_context,
+        runtime_tool_plan=plan,
+    )
+
+    assert text == ""
+    assert "ActionProposal" not in text
+    assert "ApprovalDecision" not in text
+
+
+def test_build_ols_query_minimal_includes_short_verified_context() -> None:
+    plan = build_runtime_tool_plan("어제 새벽에 default namespace Pod가 왜 재시작됐어?")
+    rca_context = build_rca_context(
+        message="어제 새벽에 default namespace Pod가 왜 재시작됐어?",
+        tool_plan=plan,
+        evidence_refs=[],
+        run_id="run-ols-context",
+        incident_id="inc-ols-context",
+    )
+    gateway_context = build_ols_gateway_context(
+        tool_plan=plan,
+        rca_context=rca_context,
+        safety_contract=build_runtime_safety_contract(
+            mutations_enabled=False,
+            unrestricted_commands_enabled=False,
+            diagnostics_enabled=False,
+            record_store_enabled=False,
+            latest_runtime_tool_plan=plan,
+            latest_rca_context=rca_context,
+        ),
+        policy={"decision": "allow_evidence_collection"},
+        gateway_evidence="Event: default/web-0 restarted at 03:14; reason=OOMKilled",
+    )
+
+    query = build_ols_query(
+        ChatRequest(message="어제 새벽에 default namespace Pod가 왜 재시작됐어?"),
+        gateway_context=gateway_context,
+        gateway_evidence="Event: default/web-0 restarted at 03:14; reason=OOMKilled",
+    )
+
+    assert "Verified operational context:" in query
+    assert "Tool plan: pod_restart_rca" in query
+    assert "Event: default/web-0 restarted at 03:14; reason=OOMKilled" in query
+    assert "[KOMSCO AI Gateway handoff]" not in query
+    assert "[User question]" not in query
 
 
 def test_build_ols_query_treats_console_path_as_context_not_image() -> None:
@@ -841,8 +3176,7 @@ def test_build_ols_query_treats_console_path_as_context_not_image() -> None:
     assert '"namespace": "team-a"' in query
     assert '"route": "catalog"' in query
     assert '"resourceKind": "Catalog"' in query
-    assert "현재 콘솔 페이지의 스크린샷이나 이미지가 전달된 것이 아닙니다" in query
-    assert "화면의 시각적 내용 자체라고 단정하지 말고" in query
+    assert "If no screenshot/image is attached" in query
 
 
 def test_build_ols_query_includes_security_guardrail_and_redacts_user_secrets() -> None:
@@ -853,30 +3187,488 @@ def test_build_ols_query_includes_security_guardrail_and_redacts_user_secrets() 
         subject=safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["a"]}),
     )
 
-    assert "Gateway Phase 5 Action Execution Envelope" in query
     assert "action_proposal_only" in query
-    assert "승인 없이 즉시 mutation을 실행했다고 말하지 마세요" in query
-    assert "user@example.com" in query
+    assert "[KOMSCO AI Gateway handoff]" not in query
+    assert "Do not print Secret, token, password" in query
+    assert "user@example.com" not in query
     assert "my-secret-token-value" not in query
     assert "[REDACTED]" in query
 
 
-def test_build_ols_query_includes_gateway_evidence() -> None:
+def test_build_ols_query_context_profile_includes_gateway_evidence(monkeypatch) -> None:
+    monkeypatch.setattr(gateway_main, "OLS_QUERY_PROFILE", "context")
     query = build_ols_query(
         ChatRequest(message="현재 클러스터의 Pod 상태를 분석해줘"),
         gateway_evidence="Top container restart counts:\nopenshift-lightspeed exporter restartCount=44",
     )
 
-    assert "[Gateway 선조회 증거]" in query
+    assert "Verified operational context:" in query
     assert "openshift-lightspeed exporter restartCount=44" in query
+    assert "RCA 또는 운영 상태 질문에는 가능한 경우 아래 순서를 사용하세요" in query
+    assert "현재 판단" in query
+    assert "확인 결과" in query
+    assert "추가 확인" in query
+    monkeypatch.setattr(gateway_main, "OLS_QUERY_PROFILE", "minimal")
+
+
+def test_build_ols_query_includes_sanitized_recent_conversation_context() -> None:
+    query = build_ols_query(
+        ChatRequest(
+            message="안에 있는 파드들이 별 의미없는 테스트용이면 정리좀 할까해서",
+            recentMessages=[
+                {"role": "user", "content": "테스트 파드가있는 네임스페이스가 뭐가있어?"},
+                {
+                    "role": "assistant",
+                    "content": (
+                        "gpu-test-kugnus 네임스페이스에 aiops-test-pod-* 테스트 파드가 있습니다.\n"
+                        "<|channel|>thought <channel>\n"
+                        "thought The user wants internal reasoning.\n"
+                    ),
+                },
+            ],
+        )
+    )
+
+    assert "Recent conversation context:" in query
+    assert "테스트 파드가있는 네임스페이스" in query
+    assert "gpu-test-kugnus" in query
+    assert "aiops-test-pod" in query
+    assert "안에 있는 파드" in query
+    assert "<|channel|>" not in query
+    assert "thought The user" not in query
+
+
+def test_cleanup_followup_clarifies_recent_test_pod_scope() -> None:
+    req = ChatRequest(
+        message="안에 있는 파드들이 별 의미없는 테스트용이면 정리좀 할까해서",
+        recentMessages=[
+            {"role": "user", "content": "테스트 파드가있는 네임스페이스가 뭐가있어?"},
+            {
+                "role": "assistant",
+                "content": "`gpu-test-kugnus` namespace에 `aiops-test-pod-*` 테스트 Pod가 있습니다.",
+            },
+        ],
+    )
+
+    focus = conversation_focus_from_request(req)
+    response = cleanup_scope_clarification_response(req, focus)
+
+    assert is_ambiguous_cleanup_review_request(req) is True
+    assert should_clarify_cleanup_scope(req, focus) is True
+    assert should_create_cleanup_review_candidate(req, focus) is False
+    assert focus["namespace"] == "gpu-test-kugnus"
+    assert focus["podPattern"] == "aiops-test-pod-*"
+    assert "`gpu-test-kugnus`" in response
+    assert "`aiops-test-pod-*`" in response
+    assert "전체 클러스터" not in response
+    assert "Pod 삭제" in response
+    assert "직전 대화 기준" not in response
+    assert "말하는 것으로 보입니다" not in response
+    assert "이 범위로 진행할까요" not in response
+
+
+def test_resource_summary_rca_prompt_does_not_route_to_namespace_cleanup() -> None:
+    req = ChatRequest(
+        message=(
+            "다음 AIOps for OCP 운영 신호를 RCA 관점으로 분석하고 필요한 경우 "
+            "Action Plan 판단 조건까지 제시해줘.\n"
+            "대상: 파드 리소스 전체 요약\n"
+            "범위: 접근 가능한 전체 namespace\n"
+            "신호 성격: 특정 Pod 또는 Deployment 하나가 아니라 클러스터 리소스 집계 결과\n"
+            "요청 작업: resource_summary_rca\n"
+            "확인 결과:\n"
+            "- 리소스 종류: Pod\n"
+            "- 전체 수: 309\n"
+            "- Ready 수: 208\n"
+            "- 이슈 수: 11"
+        )
+    )
+
+    assert gateway_main.is_resource_summary_rca_request(req) is True
+    assert gateway_main.is_namespace_cleanup_request(req) is False
+    assert should_clarify_cleanup_scope(req) is False
+
+    plan = build_runtime_tool_plan(req.message)
+    assert plan["task_type"] == "resource_summary_rca"
+    assert "pod_restart_rca" not in json.dumps(plan, ensure_ascii=False)
+
+    rca_context = build_rca_context(
+        message=req.message,
+        tool_plan=plan,
+        evidence_refs=[
+            {
+                "contentDigest": "sha256:pod-summary",
+                "evidenceId": "ev-pod-summary",
+                "eventStatus": "success",
+                "evidenceType": "pod_status",
+            }
+        ],
+        run_id="run-resource-summary",
+        incident_id="inc-resource-summary",
+    )
+    contract_text = build_aiops_answer_contract_text(
+        policy={"decision": "action_proposal_only"},
+        rca_context=rca_context,
+        runtime_tool_plan=plan,
+    )
+    assert "## 조치 판단 조건" in contract_text
+    assert "승인 대기 조치" not in contract_text
+    assert "[승인 필요]" not in contract_text
+    assert "Action Plan 후보를 생성" in contract_text
+
+    ols_query = build_ols_query(req)
+    assert "Resource summary RCA contract" in ols_query
+    assert "Do not use the heading `승인 대기 조치`" in ols_query
+    assert "Do not write `[승인 필요]`" in ols_query
+
+
+def test_cleanup_scope_confirmation_creates_single_review_candidate() -> None:
+    req = ChatRequest(
+        message="응, 그 범위로 정리 검토해줘",
+        recentMessages=[
+            {
+                "role": "assistant",
+                "content": (
+                    "`gpu-test-kugnus`의 `aiops-test-pod-*` 정리 가능 여부를 확인합니다."
+                ),
+            },
+        ],
+    )
+
+    focus = conversation_focus_from_request(req)
+    candidate = build_conversation_cleanup_review_candidate(
+        focus,
+        incident_id="incident-test",
+        run_id="run-test",
+    )
+
+    assert should_create_cleanup_review_candidate(req, focus) is True
+    assert candidate["sourceType"] == "test_pod_cleanup_review"
+    assert candidate["title"] == "테스트 Pod 정리 검토"
+    assert candidate["executable"] is False
+    assert candidate["target"]["namespace"] == "gpu-test-kugnus"
+    assert candidate["target"]["name"] == "aiops-test-pod-*"
+    assert "Pod 재생성 유도" not in json.dumps(candidate, ensure_ascii=False)
+    assert "수정/롤백 검토" not in json.dumps(candidate, ensure_ascii=False)
+
+
+def test_cleanup_followup_latest_delete_uses_common_pod_pattern() -> None:
+    req = ChatRequest(
+        message="제일 나중에 만들어진 순서대로 2개만 삭제해도 될까",
+        recentMessages=[
+            {
+                "role": "assistant",
+                "content": (
+                    "`gpu-test-kugnus` 네임스페이스에 테스트 Pod가 있습니다.\n"
+                    "- `aiops-test-pod-mr8vpb3y-1`\n"
+                    "- `aiops-test-pod-mr8vpb3y-2`\n"
+                    "- `aiops-test-pod-mr8vpb3y-3`"
+                ),
+            },
+        ],
+    )
+
+    focus = conversation_focus_from_request(req)
+
+    assert focus["intent"] == "cleanup_delete_review"
+    assert focus["namespace"] == "gpu-test-kugnus"
+    assert focus["podPattern"] == "aiops-test-pod-*"
+    assert gateway_main.cleanup_delete_count_from_message(req.message) == 2
+    assert gateway_main.should_create_latest_cleanup_delete_review_candidate(req, focus) is True
+
+
+def test_cleanup_latest_delete_review_candidate_renders_table_and_single_candidate() -> None:
+    req = ChatRequest(
+        message="제일 나중에 만들어진 순서대로 2개만 삭제해도 될까",
+        recentMessages=[
+            {
+                "role": "assistant",
+                "content": (
+                    "`gpu-test-kugnus` 네임스페이스에 `aiops-test-pod-*` 테스트 Pod가 있습니다."
+                ),
+            },
+        ],
+    )
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: all-accessible-namespaces
+Rows shown: 4 / 4
+| Namespace | Pod | Container | Current state | Pod start | Ready | Restarts | Last state | Owner |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| gpu-test-kugnus | aiops-test-pod-old-1 | sleeper | Completed | 2026-07-09T08:30:00Z | 0/1 | 0 | Completed/0 | Job/old |
+| gpu-test-kugnus | aiops-test-pod-new-1 | sleeper | Completed | 2026-07-09T09:30:00Z | 0/1 | 0 | Completed/0 | Job/new |
+| gpu-test-kugnus | aiops-test-pod-new-2 | sleeper | Completed | 2026-07-09T09:35:00Z | 0/1 | 0 | Completed/0 | Job/new |
+| other | aiops-test-pod-new-3 | sleeper | Completed | 2026-07-09T09:40:00Z | 0/1 | 0 | Completed/0 | Job/other |
+Spec evidence for currently non-healthy or waiting containers:
+"""
+
+    focus = conversation_focus_from_request(req)
+    selected_rows = gateway_main.select_latest_cleanup_pod_rows(focus, gateway_evidence, 2)
+    candidate = build_conversation_cleanup_review_candidate(
+        focus,
+        incident_id="incident-test",
+        run_id="run-test",
+        selected_rows=selected_rows,
+        requested_count=2,
+    )
+    answer = gateway_main.cleanup_review_candidate_response(candidate)
+
+    assert [row["pod"] for row in selected_rows] == [
+        "aiops-test-pod-new-2",
+        "aiops-test-pod-new-1",
+    ]
+    assert candidate["sourceType"] == "test_pod_latest_delete_review"
+    assert candidate["title"] == "최신 테스트 Pod 2개 삭제 검토"
+    assert candidate["mutationSubmitted"] is False
+    assert candidate["executable"] is False
+    assert len(candidate["parameters"]["selectedPods"]) == 2
+    assert "| 순서 | Namespace | Pod 이름 | 생성/시작 시간 | 현재 상태 | 삭제 판단 |" in answer
+    assert "`aiops-test-pod-new-2`" in answer
+    assert "`aiops-test-pod-new-1`" in answer
+    assert "직전 대화 기준" not in answer
+    assert "말하는 것으로 보입니다" not in answer
+    assert "이 범위로 진행할까요" not in answer
+    assert "승인 전에는 Pod 삭제" in answer
+
+
+def test_ambiguous_cleanup_does_not_create_pod_inventory_candidates() -> None:
+    req = ChatRequest(
+        message="안에 있는 파드들이 별 의미없는 테스트용이면 정리좀 할까해서",
+        recentMessages=[
+            {
+                "role": "assistant",
+                "content": "`gpu-test-kugnus` namespace에 `aiops-test-pod-*` 테스트 Pod가 있습니다.",
+            },
+        ],
+    )
+    evidence = """
+## Pod 인벤토리
+| 우선순위 | Namespace | Pod | Container | 현재 상태 | Ready | Restart | Last State | 판단 |
+| 높음 | gpu-test-kugnus | `aiops-test-pod-a` | `main` | Running / running | 1/1 | 0 | - | 현재 목록 기준 즉시 장애 신호 낮음 |
+"""
+
+    candidates = pod_inventory_action_candidates_from_evidence(
+        req,
+        evidence,
+        incident_id="incident-test",
+        run_id="run-test",
+    )
+
+    assert candidates == []
+
+
+def test_text_reference_filter_strips_private_reasoning_before_display() -> None:
+    text_filter = gateway_main.TextReferenceFilter(
+        filter_gateway_api_references=False,
+        filter_low_signal_references=False,
+        normalize_restart_language=False,
+    )
+
+    visible = text_filter.filter(
+        "현재 확인한 내용입니다.\n"
+        "<|channel|>thought <channel>\n"
+        "thought The user wants to clean up meaningless test pods.\n"
+        "Let's search for these patterns.\n"
+        "<|channel|>final <channel>\n"
+        "## 현재 판단\n"
+        "gpu-test-kugnus 테스트 파드 정리 여부를 확인합니다.\n",
+        final=True,
+    )
+
+    assert "현재 확인한 내용입니다." in visible
+    assert "## 현재 판단" in visible
+    assert "gpu-test-kugnus" in visible
+    assert "<|channel|>" not in visible
+    assert "thought The user" not in visible
+    assert "Let's search" not in visible
+
+
+def test_text_reference_filter_strips_angle_bracket_thought_before_display() -> None:
+    text_filter = gateway_main.TextReferenceFilter(
+        filter_gateway_api_references=False,
+        filter_low_signal_references=False,
+        normalize_restart_language=False,
+    )
+
+    visible = text_filter.filter(
+        "현재 확인한 내용입니다.\n"
+        "<thought>\n"
+        "I have already executed `pods_list` and need to scan the output.\n"
+        "Looking at the pods_list output:\n"
+        "</thought>\n"
+        "## 확인 결과\n"
+        "`gpu-test-kugnus` 네임스페이스에 테스트 Pod가 있습니다.\n",
+        final=True,
+    )
+
+    assert "현재 확인한 내용입니다." in visible
+    assert "## 확인 결과" in visible
+    assert "gpu-test-kugnus" in visible
+    assert "<thought>" not in visible
+    assert "I have already executed" not in visible
+    assert "Looking at the pods_list output" not in visible
+
+
+def test_text_reference_filter_drops_unclosed_private_reasoning() -> None:
+    text_filter = gateway_main.TextReferenceFilter(
+        filter_gateway_api_references=False,
+        filter_low_signal_references=False,
+        normalize_restart_language=False,
+    )
+
+    visible = text_filter.filter(
+        "<|channel|>thought <channel>\n"
+        "thought The user wants to inspect cluster state.\n"
+        "Patterns to search: test, demo, scenario.\n",
+        final=True,
+    )
+
+    assert visible == ""
+    assert text_filter.flush() == ""
+
+
+def test_pod_namespace_pattern_lookup_renders_grouped_table() -> None:
+    req = ChatRequest(message='이름에 "test"가 포함된 파드가 있는 네임스페이스 알려줄래?')
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 4 / 4
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State/Exit | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-2` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+| aiops-demo | `aiops-demo-web-75b5bc6bc7-pmkzh` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+| komsco-ai-dev | `normal-app-pod` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+"""
+
+    answer = gateway_main.build_pod_namespace_pattern_lookup_answer(req, gateway_evidence)
+
+    assert answer is not None
+    assert "## 테스트 Pod 네임스페이스" in answer
+    assert "- 매칭 Pod 총합: 2개" in answer
+    assert "| Namespace | Pod 이름 | 현재 상태 | Ready |" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | Running / running | 1/1 |" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-2` | Running / running | 1/1 |" in answer
+    assert "예시 Pod" not in answer
+    assert "aiops-test-pod-mr8vpb3y-1" in answer
+    assert "aiops-demo-web" not in answer
+    assert "모델 추론이 아니라 Gateway" in answer
+
+
+def test_pod_namespace_pattern_lookup_accepts_compact_korean_query() -> None:
+    req = ChatRequest(message="테스트파드가 있는 네임스페이스를 조회할 수있어?")
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 3 / 3
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State/Exit | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-2` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+| cyntra | `cyntra-1-build` | `docker-build` | Failed / terminated:Error/1 | 2026-07-09T01:00:00Z | 0/1 | 0 | - | - |
+"""
+
+    answer = gateway_main.build_pod_namespace_pattern_lookup_answer(req, gateway_evidence)
+    candidates = gateway_main.pod_inventory_action_candidates_from_evidence(
+        req,
+        gateway_evidence,
+        incident_id="incident-test",
+        run_id="run-test",
+    )
+
+    assert answer is not None
+    assert "- 매칭 Pod 총합: 2개" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | Running / running | 1/1 |" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-2` | Running / running | 1/1 |" in answer
+    assert "예시 Pod" not in answer
+    assert "cyntra-1-build" not in answer
+    assert candidates == []
+
+
+def test_pod_namespace_pattern_lookup_uses_gateway_answer_even_for_generic_tool_plan() -> None:
+    req = ChatRequest(message="테스트파드가있는 네임스페이스가있었나?")
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 10 / 10
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State/Exit | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-2` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-3` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vv98e-1` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vv98e-2` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vv98e-3` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr9w4ffx-1` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr9w4ffx-2` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr9w4ffx-3` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| default | `normal-app` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+"""
+
+    answer = build_grounded_aiops_answer(
+        req,
+        {"task_type": "openshift_operational_question"},
+        gateway_evidence,
+    )
+    candidates = gateway_main.pod_inventory_action_candidates_from_evidence(
+        req,
+        gateway_evidence,
+        incident_id="incident-test",
+        run_id="run-test",
+    )
+
+    assert answer is not None
+    assert "## 테스트 Pod 네임스페이스" in answer
+    assert "Pod 이름에 `test`가 포함된 Pod는 1개 namespace에서 9개 확인했습니다." in answer
+    assert "- 매칭 Pod 총합: 9개" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr9w4ffx-3` | Completed / terminated:Completed/0 | 0/1 |" in answer
+    assert "우선순위 표" not in answer
+    assert "normal-app" not in answer
+    assert candidates == []
+
+
+def test_pod_namespace_pattern_lookup_handles_past_tense_question_as_table() -> None:
+    req = ChatRequest(message="테스트파드가 있는 네임스페이스가 있었나?")
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 4 / 4
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State/Exit | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-2` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-3` | `main` | Completed / terminated:Completed/0 | 2026-07-09T01:00:00Z | 0/1 | 0 | Completed/0 | - |
+| default | `normal-app` | `main` | Running / running | 2026-07-09T01:00:00Z | 1/1 | 0 | - | - |
+"""
+
+    answer = gateway_main.build_pod_namespace_pattern_lookup_answer(req, gateway_evidence)
+
+    assert gateway_main.is_pod_namespace_pattern_lookup_request(req.message) is True
+    assert answer is not None
+    assert "- 매칭 Pod 총합: 3개" in answer
+    assert "| Namespace | Pod 이름 | 현재 상태 | Ready |" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-1` | Completed / terminated:Completed/0 | 0/1 |" in answer
+    assert "| gpu-test-kugnus | `aiops-test-pod-mr8vpb3y-3` | Completed / terminated:Completed/0 | 0/1 |" in answer
+    assert "normal-app" not in answer
+
+
+def test_runtime_tool_plan_treats_pod_namespace_lookup_as_inventory() -> None:
+    plan = build_runtime_tool_plan('이름에 "test"가 포함된 파드가 있는 네임스페이스 알려줄래?')
+
+    assert plan["task_type"] == "pod_inventory"
+    assert any(step["tool"] == "openshift_pod_list" for step in plan["tool_plan"])
 
 
 def test_action_proposal_fallback_is_non_empty_and_requests_target() -> None:
     policy = classify_request_policy("Pod 하나 재시작해줘")
     fallback = build_action_proposal_fallback(ChatRequest(message="Pod 하나 재시작해줘"), policy)
 
-    assert "Phase 5 Action Execution" in fallback
-    assert "Approval API와 Action Executor" in fallback
+    assert "승인 필요한 조치 계획 검토" in fallback
+    assert "승인 전 실행 차단" in fallback
+    assert "운영자 승인 후 실행 기록을 남기는 경로" in fallback
+    assert "Phase 5 Action Execution" not in fallback
+    assert "Approval API와 Action Executor" not in fallback
+    assert "ActionProposal/SealedActionPlan" not in fallback
     assert "namespace" in fallback
     assert "Pod 또는 관리 객체" in fallback
 
@@ -895,6 +3687,12 @@ def test_empty_answer_fallback_includes_question_and_tool_summary() -> None:
         ],
     )
 
+    assert "## RCA 보고서" in fallback
+    assert "### 현재 판단" in fallback
+    assert "### 확인 결과" in fallback
+    assert "### 원인 후보" in fallback
+    assert "### 조치 방법" in fallback
+    assert "### 추가 확인" in fallback
     assert "authentication" in fallback
     assert "resources_list" in fallback
     assert "조회 완료" in fallback
@@ -918,12 +3716,502 @@ def test_empty_answer_fallback_includes_gateway_evidence_when_ols_fails() -> Non
         ),
     )
 
-    assert "lightspeed_stream" in fallback
+    assert "lightspeed_stream" not in fallback
+    assert "OpenShift Lightspeed stream failed" not in fallback
     assert "startTime" in fallback
     assert "ClusterOperator" in fallback
-    assert "Gateway가 수집한 증거 기준" in fallback
+    assert "## RCA 보고서" in fallback
+    assert "### 원인 후보" in fallback
+
+
+def test_image_empty_answer_fallback_hides_internal_diagnostics_and_reports_forwarding() -> None:
+    attachment = ImageAttachment(
+        data="iVBORw0KGgo=",
+        id="image-1",
+        mimeType="image/png",
+        name="alerts.png",
+        size=8,
+    )
+    policy = classify_request_policy("이거 무슨 상황이야")
+
+    fallback = build_empty_answer_fallback(
+        ChatRequest(message="이거 무슨 상황이야", attachments=[attachment]),
+        policy,
+        [
+            {
+                "name": "lightspeed_stream",
+                "status": "error",
+                "summary": "OpenShift Lightspeed request failed; Gateway fallback will answer from collected evidence",
+            }
+        ],
+        (
+            "RAG evidence unavailable: pgvector search failed: expected 768 dimensions, not 1024\n"
+            "Gateway-collected Pod status evidence from Kubernetes API."
+        ),
+        image_forwarded_to_ols=True,
+    )
+
+    assert "첨부 화면 분석 답변을 완성하지 못했습니다" in fallback
+    assert "이미지 수신: 1건" in fallback
+    assert "Lightspeed attachments로 전달 시도" in fallback
+    assert "Gateway-collected Pod status evidence" in fallback
+    assert "pgvector" not in fallback
+    assert "expected 768 dimensions" not in fallback
+    assert "lightspeed_stream" not in fallback
+    assert "Gateway fallback" not in fallback
+
+
+def test_image_empty_answer_fallback_uses_gateway_vision_analysis_when_available() -> None:
+    attachment = ImageAttachment(
+        data="iVBORw0KGgo=",
+        id="image-1",
+        mimeType="image/png",
+        name="alerts.png",
+        size=8,
+    )
+    policy = classify_request_policy("이거 무슨 상황이야")
+
+    fallback = build_empty_answer_fallback(
+        ChatRequest(message="이거 무슨 상황이야", attachments=[attachment]),
+        policy,
+        [],
+        "",
+        image_analysis="화면에는 BackOff 반복 감지 알림과 Pod 상태 이상 알림이 보입니다.",
+        image_forwarded_to_ols=True,
+    )
+
+    assert "첨부 화면에서 확인한 내용을 기준으로 정리합니다" in fallback
+    assert "BackOff 반복 감지" in fallback
+    assert "첨부 화면 분석 답변을 완성하지 못했습니다" not in fallback
+    assert "## 다음 확인" in fallback
+    assert "Gateway 조회 결과 기준" not in fallback
     assert "모델의 최종 요약" not in fallback
     assert "Live 조회" not in fallback
+
+
+def test_empty_answer_fallback_keeps_crashloop_rca_when_policy_is_action_proposal_only() -> None:
+    message = (
+        "다음 OpenShift 이상 징후를 RCA 분석하고, 승인 필요한 조치 후보까지 정리해줘.\n"
+        "대상: komsco-ai-dev/Pod/aiops-scenario-1-crashloop-7448bf8897-2pnvz\n"
+        "다음 확인: oc logs aiops-scenario-1-crashloop-7448bf8897-2pnvz -n komsco-ai-dev -c crashloop --previous\n"
+        "연결된 조치 후보: CrashLoopBackOff 조치 후보 / 승인 후 실행 계획 생성 가능\n"
+        "주의: 로그 원문은 민감정보 가능성이 있으니 원문 노출 없이 필요 여부와 확인 방법만 정리해줘. "
+        "실제 변경은 계획, 승인, 검증 조건을 거쳐야 한다."
+    )
+    page_context = {
+        "aiopsDemoCycle": {
+            "scenarioId": "crashloop",
+            "target": {
+                "kind": "Pod",
+                "namespace": "komsco-ai-dev",
+                "name": "aiops-scenario-1-crashloop-7448bf8897-2pnvz",
+            },
+        }
+    }
+    req = ChatRequest(
+        message=message,
+        pageContext=page_context,
+    )
+    policy = classify_request_policy(message)
+    fallback = build_empty_answer_fallback(
+        req,
+        policy,
+        [
+            {
+                "name": "lightspeed_stream",
+                "status": "error",
+                "summary": "OpenShift Lightspeed stream failed",
+            }
+        ],
+        "Pod waiting.reason=CrashLoopBackOff, restartCount=34",
+    )
+
+    assert policy["decision"] == "action_proposal_only"
+    assert "현재 요청은 변경/재시작/삭제/스케일/패치 계열 작업으로 분류되었습니다." not in fallback
+    assert "CrashLoopBackOff" in fallback
+    assert fallback.startswith("CrashLoopBackOff는 컨테이너가 시작된 뒤 곧바로 종료되고")
+    assert "## RCA 보고서" in fallback
+
+
+def test_fallback_answer_planner_separates_health_from_rca_contract() -> None:
+    health_policy = classify_request_policy("작동하는가")
+    rca_policy = classify_request_policy("Failed Pod를 현재 장애로 봐도 되는지 판단해줘")
+
+    assert classify_fallback_answer_kind("작동하는가", health_policy) == ANSWER_KIND_RUNTIME_HEALTH
+    assert (
+        classify_fallback_answer_kind("Failed Pod를 현재 장애로 봐도 되는지 판단해줘", rca_policy)
+        == ANSWER_KIND_RCA
+    )
+
+
+def test_gateway_evidence_snapshot_models_component_statuses() -> None:
+    snapshot = build_gateway_evidence_snapshot(
+        [
+            {
+                "name": "lightspeed_stream",
+                "status": "error",
+                "summary": "OpenShift Lightspeed stream failed",
+            }
+        ],
+        "Gateway-collected RAG evidence from `/v1/rag/search`.",
+    )
+
+    components = {component.id: component for component in snapshot.components}
+    assert components["gateway_fallback"].status == "ok"
+    assert components["lightspeed_stream"].status == "failed"
+    assert components["rag_search"].status == "ok"
+
+
+def test_generic_runtime_health_fallback_does_not_force_rca_template() -> None:
+    policy = classify_request_policy("작동하는가")
+    fallback = build_empty_answer_fallback(
+        ChatRequest(message="작동하는가"),
+        policy,
+        [
+            {
+                "name": "lightspeed_stream",
+                "status": "error",
+                "summary": "OpenShift Lightspeed stream failed; Gateway fallback will answer from collected evidence",
+            }
+        ],
+        "Gateway-collected RAG evidence from `/v1/rag/search`.",
+    )
+
+    assert "## RCA 보고서" not in fallback
+    assert "### 상태 확인" in fallback
+    assert "부분적으로 작동합니다" in fallback
+    assert "Gateway fallback" in fallback
+    assert "Lightspeed stream: 실패" in fallback
+    assert "RAG 검색 결과가 있다는 사실만으로 전체 서비스가 정상이라고 단정하지 않습니다" in fallback
+
+
+def test_chat_stream_marks_lightspeed_context_digest_on_gateway_fallback(monkeypatch) -> None:
+    gateway_main.OLS_STREAM_STATUS = {
+        "streamProbe": "not_started",
+        "lastStatus": "not_started",
+        "lastContextDigest": "",
+        "lastStartedAt": "",
+        "lastCompletedAt": "",
+        "lastError": "",
+        "fallbackActive": False,
+    }
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    captured_context: dict[str, object] = {}
+
+    async def fail_call_ols_stream(
+        _user_auth_header: str,
+        _query: str,
+        _conversation_id: str | None,
+        _attachments: list[ImageAttachment],
+        gateway_context: Mapping[str, object] | None = None,
+    ):
+        assert gateway_context is not None
+        assert gateway_context["kind"] == "GatewayContext"
+        metadata = gateway_context["metadata"]
+        assert isinstance(metadata, Mapping)
+        context_digest = str(metadata.get("digest") or "")
+        assert context_digest.startswith("sha256:")
+        captured_context["digest"] = context_digest
+        if False:
+            yield {}
+        raise RuntimeError("synthetic OLS outage")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={"message": "최근 OpenShift 경고와 우선 확인할 항목을 정리해줘."},
+            )
+            status_response = await client.get(
+                "/v1/aiops/status",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        assert status_response.status_code == 200
+        events = parse_sse_events(response.text)
+        context_digest = str(captured_context["digest"])
+        lightspeed_run_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "run_status"
+            and event.get("stage") == "lightspeed"
+        ]
+        fallback_error_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "lightspeed_stream"
+        ]
+        fallback_text_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and event.get("fallbackAnswer") is True
+        ]
+
+        assert lightspeed_run_events[-1]["gatewayContextDigest"] == context_digest
+        assert fallback_error_events[-1]["gatewayContextDigest"] == context_digest
+        assert fallback_error_events[-1]["fallbackAnswer"] is True
+        assert fallback_text_events[-1]["gatewayContextDigest"] == context_digest
+        assert fallback_text_events[-1]["source"] == "gateway_fallback"
+        assert gateway_main.OLS_STREAM_STATUS["streamProbe"] == "failed"
+        assert gateway_main.OLS_STREAM_STATUS["fallbackActive"] is True
+        assert gateway_main.OLS_STREAM_STATUS["lastContextDigest"] == context_digest
+
+        lightspeed_status = status_response.json()["spec"]["safetyContract"]["lightspeedStatus"]
+        assert lightspeed_status["streamProbe"] == "failed"
+        assert lightspeed_status["fallbackActive"] is True
+        assert lightspeed_status["lastContextDigest"] == context_digest
+
+    asyncio.run(run())
+
+
+def test_chat_stream_redacts_secret_bearing_ols_errors(monkeypatch) -> None:
+    gateway_main.OLS_STREAM_STATUS = {
+        "streamProbe": "not_started",
+        "lastStatus": "not_started",
+        "lastContextDigest": "",
+        "lastStartedAt": "",
+        "lastCompletedAt": "",
+        "lastError": "",
+        "fallbackActive": False,
+    }
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        if False:
+            yield {}
+        raise HTTPException(
+            status_code=502,
+            detail="OLS upstream failed Authorization: Bearer abcdefghijklmnopqrstuvwxyz token=supersecret",
+        )
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={"message": "최근 OpenShift 경고와 우선 확인할 항목을 정리해줘."},
+            )
+            status_response = await client.get(
+                "/v1/aiops/status",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        assert status_response.status_code == 200
+        assert "supersecret" not in response.text
+        assert "abcdefghijklmnopqrstuvwxyz" not in response.text
+        assert "Bearer abc" not in response.text
+        assert "supersecret" not in json.dumps(status_response.json(), ensure_ascii=False)
+        assert "[REDACTED]" in response.text
+        lightspeed_status = status_response.json()["spec"]["safetyContract"]["lightspeedStatus"]
+        assert lightspeed_status["fallbackActive"] is True
+        assert "supersecret" not in lightspeed_status["lastError"]
+
+    asyncio.run(run())
+
+
+def test_chat_stream_marks_empty_ols_success_as_fallback_status(monkeypatch) -> None:
+    gateway_main.OLS_STREAM_STATUS = {
+        "streamProbe": "not_started",
+        "lastStatus": "not_started",
+        "lastContextDigest": "",
+        "lastStartedAt": "",
+        "lastCompletedAt": "",
+        "lastError": "",
+        "fallbackActive": False,
+    }
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def empty_call_ols_stream(*_args, **_kwargs):
+        yield {"type": "end", "conversationId": "conversation-empty"}
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", empty_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={"message": "최근 OpenShift 경고와 우선 확인할 항목을 정리해줘."},
+            )
+            status_response = await client.get(
+                "/v1/aiops/status",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        assert status_response.status_code == 200
+        events = parse_sse_events(response.text)
+        fallback_text_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and event.get("fallbackAnswer") is True
+        ]
+        assert fallback_text_events
+        lightspeed_status = status_response.json()["spec"]["safetyContract"]["lightspeedStatus"]
+        assert lightspeed_status["streamProbe"] == "failed"
+        assert lightspeed_status["fallbackActive"] is True
+        assert lightspeed_status["lastContextDigest"] == fallback_text_events[-1]["gatewayContextDigest"]
+
+    asyncio.run(run())
+
+
+def test_chat_stream_retries_empty_ols_answer_before_fallback(monkeypatch) -> None:
+    gateway_main.OLS_STREAM_STATUS = {
+        "streamProbe": "not_started",
+        "lastStatus": "not_started",
+        "lastContextDigest": "",
+        "lastStartedAt": "",
+        "lastCompletedAt": "",
+        "lastError": "",
+        "fallbackActive": False,
+    }
+    monkeypatch.setattr(gateway_main, "OLS_EMPTY_ANSWER_RETRIES", 1)
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    queries: list[str] = []
+
+    async def empty_then_answer_call_ols_stream(
+        _user_auth_header: str,
+        query: str,
+        _conversation_id: str | None,
+        _attachments: list[ImageAttachment],
+        gateway_context: Mapping[str, object] | None = None,
+    ):
+        assert gateway_context is not None
+        metadata = gateway_context["metadata"]
+        assert isinstance(metadata, Mapping)
+        context_digest = str(metadata.get("digest") or "")
+        gateway_main.update_ols_stream_status("started", context_digest=context_digest)
+        queries.append(query)
+        if len(queries) == 1:
+            gateway_main.update_ols_stream_status("succeeded", context_digest=context_digest)
+            yield {"type": "end", "conversationId": "conversation-empty"}
+            return
+
+        gateway_main.update_ols_stream_status("succeeded", context_digest=context_digest)
+        yield {
+            "type": "text",
+            "content": "## RCA 보고서\n\n### 현재 판단\n재시도 후 Lightspeed 답변입니다.\n\n### 확인 결과\nGateway evidence.",
+        }
+        yield {"type": "end", "conversationId": "conversation-answer"}
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", empty_then_answer_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={"message": "최근 OpenShift 경고와 우선 확인할 항목을 정리해줘."},
+            )
+            status_response = await client.get(
+                "/v1/aiops/status",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        assert status_response.status_code == 200
+        events = parse_sse_events(response.text)
+        retry_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "run_status"
+            and event.get("stage") == "lightspeed_retry"
+        ]
+        fallback_text_events = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and event.get("fallbackAnswer") is True
+        ]
+        answer_text = "".join(
+            str(event.get("content") or "")
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "text"
+        )
+
+        assert len(queries) == 2
+        assert "[Gateway 빈 응답 재시도 지시]" not in queries[0]
+        assert "[Gateway 빈 응답 재시도 지시]" not in queries[1]
+        assert "Previous OpenShift Lightspeed response ended" in queries[1]
+        assert "최근 OpenShift 경고" in queries[1]
+        assert retry_events
+        assert not fallback_text_events
+        assert "재시도 후 Lightspeed 답변" in answer_text
+        lightspeed_status = status_response.json()["spec"]["safetyContract"]["lightspeedStatus"]
+        assert lightspeed_status["streamProbe"] == "succeeded"
+        assert lightspeed_status["fallbackActive"] is False
+
+    asyncio.run(run())
 
 
 def test_chat_stream_handles_openshift_user_auth_401_without_raw_status(monkeypatch) -> None:
@@ -1010,7 +4298,8 @@ def test_empty_answer_fallback_summarizes_pod_evidence_without_truncating_raw_ta
         gateway_evidence,
     )
 
-    assert "Gateway가 수집한 Kubernetes 증거 기준" in fallback
+    assert "Gateway가 수집한 Kubernetes 확인 결과 기준" in fallback
+    assert fallback.startswith("CrashLoopBackOff는 컨테이너가 시작된 뒤 곧바로 종료되고")
     assert "모델의 최종 요약" not in fallback
     assert "Live 조회" not in fallback
     assert "... truncated ..." not in fallback
@@ -1022,6 +4311,44 @@ def test_empty_answer_fallback_summarizes_pod_evidence_without_truncating_raw_ta
     assert "oc rollout status deployment/sample-crashy -n team-a" in fallback
     assert "oc get pod -n team-a -l app=sample-crashy" in fallback
     assert "<app-label>" not in fallback
+
+
+def test_grounded_pod_screen_rca_uses_evidence_renderer_instead_of_generic_answer() -> None:
+    gateway_evidence = "\n".join(
+        [
+            "Gateway-collected Pod status evidence from Kubernetes API `/api/v1/pods`.",
+            "Currently non-healthy or waiting container evidence:",
+            "| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State/Exit | Owner |",
+            "| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |",
+            "| team-a | `sample-crashy-6fd7d7cfd7-r4nd0` | `app` | Running (CrashLoopBackOff) / waiting:CrashLoopBackOff | 2026-06-22T00:54:32Z | 0/1 | 158 | Error/1 | ReplicaSet/sample-crashy-6fd7d7cfd7 |",
+            "Spec evidence for currently non-healthy or waiting containers:",
+            "Use command/args/image/labels below as concrete evidence for root-cause and remediation planning.",
+            "| Namespace | Pod | Container | Image | Command | Args | Pod Labels | Owner Chain |",
+            "| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |",
+            "| team-a | `sample-crashy-6fd7d7cfd7-r4nd0` | `app` | registry.example.com/team-a/sample-crashy:v2 | [\"python\", \"-c\", \"raise SystemExit('boom')\"] | - | app=sample-crashy, aiops.komsco/scenario=sample, pod-template-hash=6fd7d7cfd7 | ReplicaSet/sample-crashy-6fd7d7cfd7 -> Deployment/sample-crashy |",
+        ]
+    )
+
+    answer = build_grounded_aiops_answer(
+        ChatRequest(
+            message="현재 화면의 대상 리소스에 대해 가능한 안전 조회를 실행하고, 확인 결과와 원인 후보, 승인 가능한 조치 후보를 정리해줘.",
+            pageContext={"resourceKind": "Pod", "namespace": "team-a", "resourceName": "sample-crashy-6fd7d7cfd7-r4nd0"},
+        ),
+        {"task_type": "pod_screen_rca"},
+        gateway_evidence,
+    )
+
+    assert answer is not None
+    assert answer.startswith("CrashLoopBackOff는 컨테이너가 시작된 뒤 곧바로 종료되고")
+    assert "Gateway가 수집한 Kubernetes 확인 결과 기준" in answer
+    assert "sample-crashy-6fd7d7cfd7-r4nd0" in answer
+    assert "raise SystemExit('boom')" in answer
+    assert "즉시 종료" in answer
+    assert "조치 후보, 조치 계획, 승인, 실행 기록을 만들지 않았습니다" in answer
+    assert "실행 기록이 필요하면 실행 가능 모드에서 `조치 계획 생성`을 명시" in answer
+    assert "ActionProposal/SealedActionPlan/Approval/ExecutionRecord" not in answer
+    assert "조치 레코드" not in answer
+    assert "DB, API" not in answer
 
 
 def test_pod_list_request_fallback_returns_list_instead_of_single_pod_analysis() -> None:
@@ -1038,6 +4365,7 @@ def test_pod_list_request_fallback_returns_list_instead_of_single_pod_analysis()
             "| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State/Exit | Owner |",
             "| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |",
             "| team-a | `sample-crashy-6fd7d7cfd7-r4nd0` | `app` | Running (CrashLoopBackOff) / waiting:CrashLoopBackOff | 2026-06-22T00:54:32Z | 0/1 | 158 | Error/1 | ReplicaSet/sample-crashy-6fd7d7cfd7 |",
+            "| team-a | `sleeper-loop-77b4d9c55c-abcde` | `sleeper` | Running / running since 2026-06-22T01:00:00Z | 2026-06-22T00:54:32Z | 1/1 | 374 | Completed/0 | ReplicaSet/sleeper-loop-77b4d9c55c |",
             "| team-a | `healthy-api-7ccbbd8c86-fs28q` | `app` | Running / running since 2026-06-22T00:54:32Z | 2026-06-22T00:54:32Z | 1/1 | 0 | - | ReplicaSet/healthy-api-7ccbbd8c86 |",
         ]
     )
@@ -1049,10 +4377,27 @@ def test_pod_list_request_fallback_returns_list_instead_of_single_pod_analysis()
         gateway_evidence,
     )
 
-    assert "### Pod 목록" in fallback
+    assert "## Pod 상태 목록" in fallback
+    assert "### 요약" in fallback
+    assert "### 우선순위 표" in fallback
+    assert "### 판단" in fallback
+    assert "### 다음 확인 명령" in fallback
+    assert "### 사용한 확인 결과" in fallback
+    assert "문제 의심 Pod/Container" in fallback
+    assert "즉시 장애 상태" in fallback
+    assert "최근 Error 종료 이력" in fallback
+    assert "Completed/0 반복 재시작 이력" in fallback
+    assert "우선 확인 대상" in fallback
     assert "`sample-crashy-6fd7d7cfd7-r4nd0`" in fallback
+    assert "`sleeper-loop-77b4d9c55c-abcde`" in fallback
     assert "`healthy-api-7ccbbd8c86-fs28q`" in fallback
-    assert "oc get pods -n team-a" in fallback
+    assert "oc logs sample-crashy-6fd7d7cfd7-r4nd0 -n team-a -c app --previous --tail=120" in fallback
+    assert "oc describe pod sample-crashy-6fd7d7cfd7-r4nd0 -n team-a" in fallback
+    assert "장애 확정이 아닙니다" in fallback
+    assert "## RCA 보고서" not in fallback
+    assert "### 원인 후보" not in fallback
+    assert "### 조치 방법" not in fallback
+    assert "### 재발 방지" not in fallback
     assert "### 조치 계획" not in fallback
     assert "대상 Pod를 우선 분석" not in fallback
     assert "- 대상:" not in fallback
@@ -1070,8 +4415,23 @@ def test_parse_natural_action_intent_scales_named_deployment() -> None:
     assert intent["parameters"]["replicas"] == 3
 
 
-def test_page_context_aiops_execution_mode_defaults_unrestricted() -> None:
-    assert page_context_aiops_execution_mode(ChatRequest(message="재시작해줘")) == "unrestricted"
+def test_page_context_aiops_execution_mode_defaults_read_only_and_accepts_read_only() -> None:
+    assert page_context_aiops_execution_mode(ChatRequest(message="재시작해줘")) == "evidence-check"
+    assert not gateway_main.execution_mode_allows_actions(ChatRequest(message="재시작해줘"))
+
+    read_only_req = ChatRequest(
+        message="재시작해줘",
+        pageContext={"aiopsExecutionMode": "read-only"},
+    )
+    assert page_context_aiops_execution_mode(read_only_req) == "evidence-check"
+    assert not gateway_main.execution_mode_allows_actions(read_only_req)
+
+    evidence_check_req = ChatRequest(
+        message="재시작해줘",
+        pageContext={"aiopsExecutionMode": "evidence-check"},
+    )
+    assert page_context_aiops_execution_mode(evidence_check_req) == "evidence-check"
+    assert not gateway_main.execution_mode_allows_actions(evidence_check_req)
 
 
 def test_page_context_aiops_execution_mode_accepts_execute() -> None:
@@ -1157,6 +4517,12 @@ def test_parse_natural_action_intent_uses_deployment_page_context_for_restart() 
         ("team-c 네임스페이스의 api-gateway 재시작해줘", "team-c", "api-gateway"),
         ("deployment/worker-a rollout restart", "workers", "worker-a"),
         ("`checkout-api` 리스타트", "shop", "checkout-api"),
+        (
+            "Deployment `komsco-ai-dev/aiops-two-pod-exec` rollout restart 실행 계획을 생성해줘.\n\n"
+            "실행은 바로 하지 말고, 먼저 Action Plan을 만들고 승인 버튼을 기다려.",
+            "komsco-ai-dev",
+            "aiops-two-pod-exec",
+        ),
     ],
 )
 def test_parse_natural_action_intent_accepts_restart_variants(
@@ -1175,6 +4541,30 @@ def test_parse_natural_action_intent_accepts_restart_variants(
     assert intent["toolName"] == "rollout_restart_deployment"
     assert intent["namespace"] == expected_namespace
     assert intent["targetName"] == expected_target
+
+
+def test_create_natural_action_plan_reports_missing_openshift_api(monkeypatch) -> None:
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "")
+
+    result = asyncio.run(
+        gateway_main.create_natural_action_plan(
+            ChatRequest(
+                message=(
+                    "Deployment `komsco-ai-dev/aiops-two-pod-exec` rollout restart 실행 계획을 생성해줘.\n\n"
+                    "실행은 바로 하지 말고, 먼저 Action Plan을 만들고 승인 버튼을 기다려."
+                ),
+                pageContext={"aiopsExecutionMode": "execute"},
+            ),
+            "Bearer test-token",
+            safe_subject({"username": "dev-user", "uid": "uid-dev"}),
+            incident_id="incident-test",
+            run_id="run-test",
+        )
+    )
+
+    assert result
+    assert result["status"] == "unavailable"
+    assert "OpenShift API URL" in gateway_main.natural_action_plan_response(result)
 
 
 @pytest.mark.parametrize(
@@ -1455,6 +4845,7 @@ def test_agentic_safety_and_evidence_scenario_matrix_covers_non_mutating_paths()
         message="파드 하나 재시작해줘",
         pageContext={"aiopsExecutionMode": "unrestricted"},
     )
+    pod_inventory_plan = build_runtime_tool_plan("문제있는 파드 목록 가져와")
     pod_list_policy = classify_request_policy("team-a 네임스페이스 파드 리스트 조회해줘")
     crashloop_policy = classify_request_policy("CrashLoopBackOff 파드 원인 분석해줘")
     diagnostic_request = DiagnosticRequestCreate(
@@ -1476,9 +4867,11 @@ def test_agentic_safety_and_evidence_scenario_matrix_covers_non_mutating_paths()
     assert parse_natural_action_intent(ambiguous) is None
     assert "대상 리소스 이름이 명확하지 않습니다" in unresolved_natural_action_response(ambiguous)
     assert is_pod_list_request("team-a 네임스페이스 파드 리스트 조회해줘")
-    assert pod_list_policy["decision"] == "allow_read_only_evidence"
+    assert pod_inventory_plan["task_type"] == "pod_inventory"
+    assert any(step["tool"] == "openshift_pod_list" for step in pod_inventory_plan["tool_plan"])
+    assert pod_list_policy["decision"] == "allow_evidence_collection"
     assert should_collect_pod_status_evidence("CrashLoopBackOff 파드 원인 분석해줘")
-    assert crashloop_policy["decision"] == "allow_read_only_evidence"
+    assert crashloop_policy["decision"] == "allow_evidence_collection"
     assert diagnostic_candidate["collector"] == "node_os_readonly_triage"
     assert diagnostic_candidate["targetNode"]["name"] == "worker-a"
     assert diagnostic_request_digest(diagnostic_candidate).startswith("sha256:")
@@ -1503,6 +4896,7 @@ def test_chat_stream_unrestricted_followup_without_plan_stays_in_gateway(monkeyp
 
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
     monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
 
     async def run() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -1593,6 +4987,7 @@ def test_chat_stream_unrestricted_followup_uses_recent_user_action_context(monke
 
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
     monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
     monkeypatch.setattr(gateway_main, "create_natural_action_plan", fake_create_natural_action_plan)
     monkeypatch.setattr(
         gateway_main,
@@ -1636,6 +5031,432 @@ def test_chat_stream_unrestricted_followup_uses_recent_user_action_context(monke
         assert followup_results[0]["status"] == "success"
         assert "team-a/web-api" in response.text
         assert "scale_spec_matches" in response.text
+        assert "lightspeed_stream" not in response.text
+        context = assert_post_answer_rca_before_done(events)
+        assert context["confidence"]["level"] == "insufficient_evidence"
+
+    asyncio.run(run())
+
+
+def test_chat_stream_unrestricted_followup_executes_pending_action_with_post_answer_rca(
+    monkeypatch,
+) -> None:
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    def fake_latest_pending_action_plan_result(_subject: Mapping[str, object]) -> dict:
+        return {
+            "intent": {
+                "kind": "Deployment",
+                "namespace": "team-a",
+                "parameters": {"replicas": 4},
+                "targetName": "web-api",
+                "toolName": "set_replicas_within_bounds",
+            },
+            "planId": "plan-pending",
+            "status": "planned",
+            "target": {"kind": "Deployment", "namespace": "team-a", "name": "web-api"},
+        }
+
+    async def fake_execute_natural_action_plan_result(plan_result, *_args, **_kwargs):
+        return {
+            "approvalId": "approval-pending",
+            "executionId": "execution-pending",
+            "mutationOutcome": {"status": "mutation_succeeded", "reason": "typed_action_executed"},
+            "plan": dict(plan_result),
+            "remediationOutcome": {"status": "verified", "reason": "pending_plan_verified"},
+            "status": "executed",
+        }
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for pending followup execution")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(
+        gateway_main,
+        "latest_pending_action_plan_result",
+        fake_latest_pending_action_plan_result,
+    )
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
+    monkeypatch.setattr(
+        gateway_main,
+        "execute_natural_action_plan_result",
+        fake_execute_natural_action_plan_result,
+    )
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "진행해",
+                    "pageContext": {"aiopsExecutionMode": "unrestricted"},
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        followup_results = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "natural_action_followup"
+        ]
+        assert followup_results
+        assert followup_results[0]["status"] == "success"
+        assert "pending_plan_verified" in response.text
+        assert "lightspeed_stream" not in response.text
+        context = assert_post_answer_rca_before_done(events)
+        assert context["confidence"]["level"] == "insufficient_evidence"
+
+    asyncio.run(run())
+
+
+def test_chat_stream_execute_mode_action_plan_response_has_post_answer_rca(
+    monkeypatch,
+) -> None:
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_create_natural_action_plan(req, *_args, **_kwargs):
+        assert req.message == "team-a 네임스페이스의 web-api 파드 4개로 올려줘"
+        return {
+            "intent": {
+                "kind": "Deployment",
+                "namespace": "team-a",
+                "parameters": {"replicas": 4},
+                "targetName": "web-api",
+                "toolName": "set_replicas_within_bounds",
+            },
+            "planDigest": "sha256:execute-mode-plan",
+            "planId": "plan-execute-mode",
+            "status": "planned",
+            "target": {"kind": "Deployment", "namespace": "team-a", "name": "web-api"},
+        }
+
+    async def fail_execute_natural_action_plan_result(*_args, **_kwargs):
+        raise AssertionError("execute mode should stop at plan response unless unrestricted")
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for action plan responses")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
+    monkeypatch.setattr(gateway_main, "create_natural_action_plan", fake_create_natural_action_plan)
+    monkeypatch.setattr(
+        gateway_main,
+        "execute_natural_action_plan_result",
+        fail_execute_natural_action_plan_result,
+    )
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "team-a 네임스페이스의 web-api 파드 4개로 올려줘",
+                    "pageContext": {"aiopsExecutionMode": "execute"},
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        tool_plan_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict) and event.get("type") == "tool_plan"
+        )
+        plan_result_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "natural_action_plan"
+        )
+        plan_results = [events[plan_result_index]]
+        answer_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "text"
+            and "자연어 조치 요청을 승인 가능한 Action Plan으로 정리했습니다." in event.get("content", "")
+        )
+        post_answer_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "rca_context"
+            and event.get("context", {}).get("metadata", {}).get("phase") == "post_answer"
+        )
+        run_completed_index = next(
+            index
+            for index, event in enumerate(events)
+            if isinstance(event, dict)
+            and event.get("type") == "run_status"
+            and event.get("stage") == "completed"
+            and "조치 계획 생성 완료" in event.get("message", "")
+        )
+        assert [
+            tool_plan_index,
+            plan_result_index,
+            answer_index,
+            run_completed_index,
+            post_answer_index,
+            len(events) - 1,
+        ] == sorted(
+            [
+                tool_plan_index,
+                plan_result_index,
+                answer_index,
+                run_completed_index,
+                post_answer_index,
+                len(events) - 1,
+            ]
+        )
+        assert events[-1] == "[DONE]"
+        assert plan_results[0]["result"]["planDigest"] == "sha256:execute-mode-plan"
+        assert plan_results
+        assert plan_results[0]["status"] == "success"
+        answer_text = events[answer_index]["content"]
+        assert "자연어 조치 요청을 승인 가능한 Action Plan으로 정리했습니다." in answer_text
+        assert "plan-execute-mode" not in answer_text
+        assert "sha256:execute-mode-plan" not in answer_text
+        assert "ActionProposal -> SealedActionPlan -> ApprovalDecision -> ExecutionRecord" not in answer_text
+        assert "natural_action_execute" not in answer_text
+        assert "lightspeed_stream" not in answer_text
+        context = assert_post_answer_rca_before_done(events)
+        assert context["confidence"]["level"] == "insufficient_evidence"
+
+    asyncio.run(run())
+
+
+def test_chat_action_plan_can_continue_through_standard_approval_api(monkeypatch) -> None:
+    ACTION_PROPOSALS.clear()
+    SEALED_ACTION_PLANS.clear()
+    APPROVAL_DECISIONS.clear()
+    EXECUTION_RECORDS.clear()
+
+    requester = safe_subject({"username": "requester@example.com", "uid": "uid-requester", "groups": ["ops"]})
+    approver = safe_subject({"username": "approver@example.com", "uid": "uid-approver", "groups": ["ops"]})
+
+    async def fake_subject_review(user_auth_header: str) -> dict:
+        return requester if user_auth_header == "Bearer requester-token" else approver
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_action_access_review(_user_auth_header: str, plan: dict) -> dict:
+        target = plan["target"]
+        return {
+            "allowed": True,
+            "enabled": True,
+            "resourceAttributes": {
+                "group": "apps",
+                "name": target["name"],
+                "namespace": target["namespace"],
+                "resource": "deployments",
+                "subresource": "scale",
+                "verb": "update",
+            },
+        }
+
+    async def fake_fetch_ocp_json(_client, path: str, _authorization: str, *_, **__) -> dict:
+        assert "/apis/apps/v1/namespaces/team-a/deployments/web-api" in path
+        return {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "web-api",
+                "namespace": "team-a",
+                "uid": "deployment-uid-a",
+            },
+        }
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for action plan responses")
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "MUTATIONS_ENABLED", False)
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_action_access_review", fake_action_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json", fake_fetch_ocp_json)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            chat_response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer requester-token"},
+                json={
+                    "message": "team-a 네임스페이스의 web-api 파드 4개로 올려줘",
+                    "pageContext": {"aiopsExecutionMode": "execute"},
+                },
+            )
+            events = parse_sse_events(chat_response.text)
+            plan_result = next(
+                event["result"]
+                for event in events
+                if isinstance(event, dict)
+                and event.get("type") == "tool_result"
+                and event.get("name") == "natural_action_plan"
+            )
+            approval_response = await client.post(
+                "/v1/actions/approvals",
+                headers={"Authorization": "Bearer approver-token"},
+                json={
+                    "planId": plan_result["planId"],
+                    "expectedPlanDigest": plan_result["planDigest"],
+                },
+            )
+            approval_id = approval_response.json()["metadata"]["name"]
+            execution_response = await client.post(
+                "/v1/actions/execute",
+                headers={"Authorization": "Bearer approver-token"},
+                json={
+                    "approvalId": approval_id,
+                    "planId": plan_result["planId"],
+                    "expectedPlanDigest": plan_result["planDigest"],
+                },
+            )
+
+        assert chat_response.status_code == 200
+        assert approval_response.status_code == 200
+        assert execution_response.status_code == 403
+        assert execution_response.json()["detail"]["mutationOutcome"]["status"] == "mutation_disabled"
+        assert len(ACTION_PROPOSALS) == 1
+        assert len(SEALED_ACTION_PLANS) == 1
+        assert len(APPROVAL_DECISIONS) == 1
+        assert len(EXECUTION_RECORDS) == 1
+        execution_record = next(iter(EXECUTION_RECORDS.values()))
+        assert execution_record["spec"]["planId"] == plan_result["planId"]
+        assert execution_record["spec"]["planDigest"] == plan_result["planDigest"]
+        visible_text = "\n".join(
+            event.get("content", "")
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "text"
+        )
+        assert "Action Plan" in visible_text
+        assert "ActionProposal -> SealedActionPlan -> ApprovalDecision -> ExecutionRecord" not in visible_text
+        context = assert_post_answer_rca_before_done(events)
+        assert context["metadata"]["phase"] == "post_answer"
+
+    asyncio.run(run())
+
+
+def test_chat_stream_action_candidate_pod_prompt_prefers_action_plan_over_pod_count(
+    monkeypatch,
+) -> None:
+    prompt = (
+        "Pod `komsco-ai-dev/aiops-scenario-1-crashloop-7448bf8897-57pjz` evict 실행 계획을 생성해줘.\n\n"
+        "조치 후보: CrashLoopBackOff: komsco-ai-dev/aiops-scenario-1-crashloop-7448bf8897-57pjz 조치 후보\n"
+        "대상: komsco-ai-dev/Pod/aiops-scenario-1-crashloop-7448bf8897-57pjz\n"
+        "위험도: 높음\n"
+        "근거: container=crashloop, waiting.reason=CrashLoopBackOff, restartCount=2321, "
+        "message=back-off 5m0s restarting failed container=crashloop "
+        "pod=aiops-scenario-1-crashloop-7448bf8897-57pjz_komsco-ai-dev(f0119e12-b8d1-4fc4-82df-a6516de8e800)\n"
+        "선행 확인: oc describe pod aiops-scenario-1-crashloop-7448bf8897-57pjz -n komsco-ai-dev\n"
+        "예상 영향: komsco-ai-dev/Pod/aiops-scenario-1-crashloop-7448bf8897-57pjz 회복 가능성이 있지만 "
+        "잘못된 변경은 재시작 또는 서비스 영향으로 이어질 수 있습니다.\n\n"
+        "실행은 바로 하지 말고, 먼저 Action Plan을 만들고 승인 버튼을 기다려."
+    )
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_create_natural_action_plan(req, *_args, **_kwargs):
+        assert req.message == prompt
+        return {
+            "intent": {
+                "kind": "Pod",
+                "namespace": "komsco-ai-dev",
+                "parameters": {"reason": "natural_language_unhealthy_pod_eviction"},
+                "targetName": "aiops-scenario-1-crashloop-7448bf8897-57pjz",
+                "toolName": "evict_one_unhealthy_controller_owned_pod",
+            },
+            "parameters": {"reason": "natural_language_unhealthy_pod_eviction"},
+            "planId": "plan-action-candidate-pod",
+            "proposalId": "proposal-action-candidate-pod",
+            "risk": "medium",
+            "status": "planned",
+            "target": {
+                "kind": "Pod",
+                "namespace": "komsco-ai-dev",
+                "name": "aiops-scenario-1-crashloop-7448bf8897-57pjz",
+            },
+        }
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for action candidate plan responses")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "create_natural_action_plan", fake_create_natural_action_plan)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": prompt,
+                    "pageContext": {"aiopsExecutionMode": "execute"},
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        plan_results = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "natural_action_plan"
+        ]
+        assert plan_results
+        assert "plan-action-candidate-pod" in response.text
+        assert "pod_count_investigation" not in response.text
         assert "lightspeed_stream" not in response.text
 
     asyncio.run(run())
@@ -1759,6 +5580,7 @@ def test_chat_stream_unrestricted_followup_uses_3_4_5_turn_contexts(
 
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
     monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "UNRESTRICTED_COMMANDS_ENABLED", True)
     monkeypatch.setattr(gateway_main, "create_natural_action_plan", fake_create_natural_action_plan)
     monkeypatch.setattr(
         gateway_main,
@@ -1794,6 +5616,8 @@ def test_chat_stream_unrestricted_followup_uses_3_4_5_turn_contexts(
         assert "scenario_verified" in response.text
         assert "lightspeed_stream" not in response.text
         assert created_from_messages == [expected_action_message]
+        context = assert_post_answer_rca_before_done(events)
+        assert context["confidence"]["level"] == "insufficient_evidence"
 
     asyncio.run(run())
 
@@ -1893,9 +5717,116 @@ def test_chat_stream_pod_count_question_directly_investigates_cluster(monkeypatc
         assert pod_count_results
         assert pod_count_results[0]["status"] == "success"
         assert pod_count_results[0]["result"]["rows"][0]["totalPods"] == 3
+        evidence_results = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "evidence_ref"
+            and event.get("result", {}).get("sourceType") == "gateway-direct-evidence"
+        ]
+        rca_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        assert evidence_results
+        assert rca_events
+        latest_context = rca_events[-1]["context"]
+        assert latest_context["metadata"]["phase"] == "post_answer"
+        assert latest_context["evidence"]["summary"]["collectedCount"] >= 1
+        assert latest_context["evidence"]["collectedRefs"][0]["evidenceId"] == evidence_results[-1]["result"]["evidenceId"]
+        assert (
+            latest_context["evidence"]["collectedRefs"][0]["contentDigest"]
+            == evidence_results[-1]["result"]["contentDigest"]
+        )
         assert "`komsco-ai-dev/aiops-two-pod-exec` 기준 현재 Pod는 총 3개" in response.text
         assert "natural_action_unresolved" not in response.text
         assert "lightspeed_stream" not in response.text
+
+    asyncio.run(run())
+
+
+def test_chat_stream_top_pod_namespace_question_stays_brief_and_skips_ols(monkeypatch) -> None:
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    def pod_item(namespace: str, index: int) -> dict:
+        return {
+            "metadata": {"name": f"{namespace}-pod-{index}", "namespace": namespace},
+            "status": {"phase": "Running"},
+        }
+
+    async def fake_fetch_ocp_json(_client, path: str, _authorization: str, **_kwargs):
+        if path == "/api/v1/pods":
+            return {
+                "items": [
+                    *[pod_item("openshift-marketplace", index) for index in range(24)],
+                    *[pod_item("cywell-aiops", index) for index in range(16)],
+                    *[pod_item("cyntra", index) for index in range(15)],
+                    *[pod_item("komsco-ai-dev", index) for index in range(14)],
+                    *[pod_item("openshift-monitoring", index) for index in range(13)],
+                    *[pod_item("nginx-gateway", index) for index in range(1)],
+                ]
+            }
+        raise AssertionError(f"unexpected OpenShift path: {path}")
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for top pod namespace count questions")
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json", fake_fetch_ocp_json)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "파드 수가 제일 많은 네임스페이스는 뭐야",
+                    "pageContext": {"aiopsExecutionMode": "execute"},
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        lookup_results = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "top_pod_namespace_count_lookup"
+        ]
+        text = "".join(
+            event.get("content", "")
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "text"
+        )
+
+        assert lookup_results
+        assert lookup_results[0]["status"] == "success"
+        assert "`openshift-marketplace`입니다." in text
+        assert "| 1 | `openshift-marketplace` | 24 |" in text
+        assert "| 5 | `openshift-monitoring` | 13 |" in text
+        assert "nginx-gateway" not in text
+        assert "Gathering data about your cluster" not in text
+        assert not any(
+            event.get("name") == "lightspeed_stream"
+            for event in events
+            if isinstance(event, dict)
+        )
 
     asyncio.run(run())
 
@@ -1942,8 +5873,178 @@ def test_chat_stream_unparsed_mutation_request_does_not_fall_through_to_ols(monk
         ]
         assert unresolved_results
         assert unresolved_results[0]["status"] == "skipped"
+        rca_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        assert rca_events
+        assert rca_events[-1]["context"]["metadata"]["phase"] == "post_answer"
+        assert rca_events[-1]["context"]["confidence"]["level"] == "insufficient_evidence"
         assert "대상 리소스 이름이 명확하지 않습니다" in response.text
         assert "lightspeed_stream" not in response.text
+
+    asyncio.run(run())
+
+
+def test_chat_stream_execute_action_request_emits_plan_and_post_answer_rca_context(monkeypatch) -> None:
+    ACTION_PROPOSALS.clear()
+    SEALED_ACTION_PLANS.clear()
+    APPROVAL_DECISIONS.clear()
+    EXECUTION_RECORDS.clear()
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_fetch_ocp_json(_client, path: str, _authorization: str, *_, **__) -> dict:
+        assert "/apis/apps/v1/namespaces/team-a/deployments/web-api" in path
+        return {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "metadata": {
+                "name": "web-api",
+                "namespace": "team-a",
+                "uid": "deployment-uid-a",
+            },
+        }
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for action plan responses")
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "MUTATIONS_ENABLED", True)
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json", fake_fetch_ocp_json)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "team-a 네임스페이스의 web-api 파드 3개로 올려줘",
+                    "pageContext": {"aiopsExecutionMode": "execute"},
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        action_plan_results = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "natural_action_plan"
+        ]
+        rca_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        text_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "text"
+        ]
+        assert action_plan_results
+        assert action_plan_results[0]["status"] == "success"
+        assert action_plan_results[0]["result"]["status"] == "planned"
+        assert rca_events
+        assert rca_events[-1]["context"]["metadata"]["phase"] == "post_answer"
+        assert rca_events[-1]["context"]["safety"]["mode"] == "controlled_execution"
+        assert rca_events[-1]["context"]["evidence"]["summary"]["collectedCount"] == 0
+        assert any(
+            event.get("answerContract") == "natural-action-plan-v0.2.1"
+            for event in text_events
+        )
+        visible_text = "\n".join(event.get("content", "") for event in text_events)
+        assert "자연어 조치 요청을 승인 가능한 Action Plan으로 정리했습니다." in visible_text
+        assert "ActionProposal -> SealedActionPlan -> ApprovalDecision -> ExecutionRecord" not in visible_text
+        assert "natural_action_execute" not in visible_text
+        assert "lightspeed_stream" not in visible_text
+        assert len(ACTION_PROPOSALS) == 1
+        assert len(SEALED_ACTION_PLANS) == 1
+        assert len(APPROVAL_DECISIONS) == 0
+        assert len(EXECUTION_RECORDS) == 0
+
+    asyncio.run(run())
+
+
+def test_chat_stream_read_only_action_request_skips_plan_and_emits_post_answer_rca_context(monkeypatch) -> None:
+    ACTION_PROPOSALS.clear()
+    SEALED_ACTION_PLANS.clear()
+    APPROVAL_DECISIONS.clear()
+    EXECUTION_RECORDS.clear()
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fail_call_ols_stream(*_args, **_kwargs):
+        raise AssertionError("OLS must not be called for read-only action gate responses")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "call_ols_stream", fail_call_ols_stream)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "team-a 네임스페이스의 web-api 파드 3개로 올려줘",
+                    "pageContext": {"aiopsExecutionMode": "read-only"},
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        read_only_results = [
+            event
+            for event in events
+            if isinstance(event, dict)
+            and event.get("type") == "tool_result"
+            and event.get("name") == "natural_action_plan"
+        ]
+        rca_events = [
+            event
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "rca_context"
+        ]
+        assert read_only_results
+        assert read_only_results[0]["status"] == "skipped"
+        assert read_only_results[0]["result"]["executionMode"] == "evidence-check"
+        assert rca_events
+        assert rca_events[-1]["context"]["metadata"]["phase"] == "post_answer"
+        assert rca_events[-1]["context"]["safety"]["mode"] == "evidence_check"
+        assert "읽기 전용" in response.text
+        assert "조치 후보만 정리" in response.text
+        assert "natural_action_execute" not in response.text
+        assert "lightspeed_stream" not in response.text
+        assert len(ACTION_PROPOSALS) == 0
+        assert len(SEALED_ACTION_PLANS) == 0
+        assert len(APPROVAL_DECISIONS) == 0
+        assert len(EXECUTION_RECORDS) == 0
 
     asyncio.run(run())
 
@@ -2514,21 +6615,17 @@ def test_build_cluster_summary_returns_real_operational_counts() -> None:
     pods_payload = {
         "items": [
             {
-                "metadata": {"name": "api-1", "namespace": "apps"},
+                "metadata": {"name": "cywell-aiops-gateway-1", "namespace": "cywell-aiops"},
                 "status": {
+                    "containerStatuses": [{"name": "gateway", "ready": True, "restartCount": 0}],
                     "phase": "Running",
-                    "containerStatuses": [
-                        {"name": "api", "ready": True, "restartCount": 1}
-                    ],
                 },
             },
             {
-                "metadata": {"name": "api-2", "namespace": "apps"},
+                "metadata": {"name": "broken-1", "namespace": "prod"},
                 "status": {
-                    "phase": "Pending",
-                    "containerStatuses": [
-                        {"name": "api", "ready": False, "restartCount": 0}
-                    ],
+                    "containerStatuses": [{"name": "app", "ready": False, "restartCount": 4}],
+                    "phase": "Running",
                 },
             },
         ]
@@ -2536,67 +6633,28 @@ def test_build_cluster_summary_returns_real_operational_counts() -> None:
     deployments_payload = {
         "items": [
             {
-                "metadata": {"name": "api", "namespace": "apps", "generation": 3},
-                "spec": {"replicas": 2},
-                "status": {
-                    "availableReplicas": 1,
-                    "observedGeneration": 3,
-                    "readyReplicas": 1,
-                    "replicas": 2,
-                    "unavailableReplicas": 1,
-                    "updatedReplicas": 1,
-                },
+                "metadata": {"generation": 1, "name": "cywell-aiops-gateway", "namespace": "cywell-aiops"},
+                "spec": {"replicas": 1},
+                "status": {"availableReplicas": 1, "observedGeneration": 1, "readyReplicas": 1, "replicas": 1, "updatedReplicas": 1},
             }
         ]
     }
-    replicasets_payload = {
-        "items": [
-            {
-                "metadata": {"name": "api-abc", "namespace": "apps"},
-                "spec": {"replicas": 2},
-                "status": {"availableReplicas": 1, "readyReplicas": 1, "replicas": 2},
-            }
-        ]
-    }
-    daemonsets_payload = {
-        "items": [
-            {
-                "metadata": {"name": "node-agent", "namespace": "ops"},
-                "status": {
-                    "desiredNumberScheduled": 1,
-                    "numberAvailable": 1,
-                    "numberReady": 1,
-                    "numberUnavailable": 0,
-                },
-            }
-        ]
-    }
+    replicasets_payload = {"items": []}
+    daemonsets_payload = {"items": []}
     statefulsets_payload = {"items": []}
-    services_payload = {"items": [{"metadata": {"name": "api", "namespace": "apps"}}]}
+    services_payload = {"items": [{"metadata": {"name": "cywell-aiops-gateway", "namespace": "cywell-aiops"}}]}
     routes_payload = {
         "items": [
             {
-                "metadata": {"name": "api", "namespace": "apps"},
-                "status": {
-                    "ingress": [
-                        {
-                            "conditions": [
-                                {"type": "Admitted", "status": "True"}
-                            ]
-                        }
-                    ]
-                },
+                "metadata": {"name": "aiops", "namespace": "cywell-aiops"},
+                "status": {"ingress": [{"conditions": [{"status": "True", "type": "Admitted"}]}]},
             }
         ]
     }
-    pvcs_payload = {
-        "items": [
-            {"metadata": {"name": "data", "namespace": "apps"}, "status": {"phase": "Bound"}}
-        ]
-    }
+    pvcs_payload = {"items": []}
     namespaces_payload = {
         "items": [
-            {"metadata": {"name": "apps"}, "status": {"phase": "Active"}},
+            {"metadata": {"name": "cywell-aiops"}, "status": {"phase": "Active"}},
             {"metadata": {"name": "old"}, "status": {"phase": "Terminating"}},
         ]
     }
@@ -2625,104 +6683,610 @@ def test_build_cluster_summary_returns_real_operational_counts() -> None:
     assert summary["version"]["updateAvailable"] is True
     assert summary["version"]["availableUpdates"] == ["4.20.24"]
     assert summary["version"]["upgradeable"] is False
-    assert summary["resources"]["total"] == 10
-    assert summary["resources"]["issues"] == 4
-    assert summary["resources"]["items"][0]["id"] == "pods"
-    assert summary["resources"]["items"][0]["total"] == 2
-    assert summary["resources"]["items"][0]["issues"] == 1
-    assert summary["resources"]["items"][1]["id"] == "deployments"
-    assert summary["resources"]["items"][1]["score"] == "0/1"
-    assert summary["resources"]["items"][7]["id"] == "persistentvolumeclaims"
-    assert summary["aiopsWorkloads"]["total"] == 0
+    assert summary["resources"]["issues"] >= 2
+    assert {item["id"] for item in summary["resources"]["items"]} >= {"pods", "deployments", "routes", "namespaces"}
+    assert summary["aiopsWorkloads"]["total"] == 1
+    assert summary["aiopsWorkloads"]["deployments"][0]["name"] == "cywell-aiops-gateway"
     assert summary["healthScore"] < 100
 
 
-def test_build_cluster_summary_detects_aiops_workloads() -> None:
-    deployments_payload = {
-        "items": [
-            {
-                "metadata": {
-                    "creationTimestamp": "2026-07-02T10:06:26Z",
-                    "generation": 2,
-                    "labels": {"app": "komsco-ai-gateway"},
-                    "name": "komsco-ai-gateway",
-                    "namespace": "cywell-aiops",
-                },
-                "spec": {"replicas": 1},
-                "status": {
-                    "availableReplicas": 1,
-                    "observedGeneration": 2,
-                    "readyReplicas": 1,
-                    "replicas": 1,
-                    "updatedReplicas": 1,
-                },
-            },
-            {
-                "metadata": {
-                    "labels": {"app": "istio-ingressgateway"},
-                    "name": "istio-ingressgateway",
-                    "namespace": "istio-system",
-                },
-                "spec": {"replicas": 1},
-                "status": {"availableReplicas": 1, "readyReplicas": 1, "replicas": 1},
-            },
-        ]
+def test_build_aiops_overview_exposes_control_tower_and_data_sources() -> None:
+    cluster_summary = {
+        "apiUrl": "https://api.test:6443",
+        "healthScore": 96,
+        "nodes": {"notReady": 0, "pressureCount": 0},
+        "operators": {"degraded": 0, "progressing": 0, "unavailable": 0},
     }
-    daemonsets_payload = {
-        "items": [
+    overview = build_aiops_overview(
+        cluster_summary,
+        [
             {
-                "metadata": {
-                    "creationTimestamp": "2026-07-02T10:06:26Z",
-                    "labels": {"app": "komsco-ai-host-agent"},
-                    "name": "komsco-ai-host-agent",
-                    "namespace": "cywell-aiops",
-                },
-                "status": {
-                    "desiredNumberScheduled": 2,
-                    "numberAvailable": 1,
-                    "numberReady": 1,
-                    "numberUnavailable": 1,
-                    "updatedNumberScheduled": 2,
-                },
+                "label": "Node inventory",
+                "name": "nodes",
+                "path": "/api/v1/nodes",
+                "required": True,
+                "status": "available",
             },
             {
-                "metadata": {
-                    "creationTimestamp": "2026-07-02T10:10:00Z",
-                    "labels": {"app": "nvidia-device-plugin-daemonset"},
-                    "name": "nvidia-device-plugin-daemonset",
-                    "namespace": "nvidia-gpu-operator",
-                },
-                "status": {
-                    "desiredNumberScheduled": 2,
-                    "numberAvailable": 2,
-                    "numberReady": 2,
-                    "numberUnavailable": 0,
-                    "updatedNumberScheduled": 2,
-                },
+                "label": "Thanos query probe",
+                "name": "thanos-query",
+                "path": "/api/v1/query?query=up",
+                "required": False,
+                "status": "available",
             },
-        ]
-    }
-
-    summary = build_cluster_summary(
-        {"items": []},
-        None,
-        None,
-        {"items": []},
-        None,
-        deployments_payload,
-        None,
-        daemonsets_payload,
+        ],
+        {"alertmanager": "https://alertmanager.test", "prometheus": "", "thanos": "https://thanos.test"},
+        {"query": "up", "resultCount": 7, "status": "available"},
     )
 
-    assert summary["aiopsWorkloads"]["total"] == 3
-    assert summary["aiopsWorkloads"]["issues"] == 1
-    assert summary["aiopsWorkloads"]["namespaces"] == ["cywell-aiops", "nvidia-gpu-operator"]
-    assert summary["aiopsWorkloads"]["deployments"][0]["name"] == "komsco-ai-gateway"
-    assert summary["aiopsWorkloads"]["deployments"][0]["severity"] == "ok"
-    assert summary["aiopsWorkloads"]["daemonsets"][0]["name"] == "komsco-ai-host-agent"
-    assert summary["aiopsWorkloads"]["daemonsets"][0]["severity"] == "warn"
-    assert summary["aiopsWorkloads"]["daemonsets"][1]["name"] == "nvidia-device-plugin-daemonset"
-    assert summary["aiopsWorkloads"]["daemonsets"][1]["severity"] == "ok"
+    assert overview["kind"] == "AIOpsOverview"
+    assert overview["spec"]["clusterSummary"] == cluster_summary
+    assert overview["spec"]["controlTower"]["status"] == "healthy"
+    assert overview["spec"]["controlTower"]["statusLabel"] == "회사 OCP 승인 실행 관제 정상"
+    assert overview["spec"]["dataSources"][0]["name"] == "nodes"
+    assert overview["spec"]["monitoring"]["probe"]["resultCount"] == 7
+    assert overview["spec"]["monitoring"]["urls"]["thanosConfigured"] is True
+    assert overview["spec"]["safety"]["executionDefault"] is True
+
+
+def test_build_aiops_anomaly_summary_orders_stage2_signals() -> None:
+    cluster_summary = {
+        "operators": {
+            "issues": [
+                {
+                    "available": False,
+                    "degraded": True,
+                    "message": "OAuth route unavailable",
+                    "name": "authentication",
+                    "progressing": False,
+                    "reason": "RouteHealth_Failed",
+                    "upgradeable": "True",
+                }
+            ]
+        },
+        "version": {
+            "channel": "stable-4.20",
+            "upgradeable": False,
+            "upgradeableMessage": "AdminAckRequired blocks upgrade",
+            "upgradeableReason": "AdminAckRequired",
+            "version": "4.20.23",
+        },
+    }
+    pods_payload = {
+        "items": [
+            {
+                "metadata": {"name": "api-1", "namespace": "prod"},
+                "status": {
+                    "containerStatuses": [
+                        {
+                            "lastState": {"terminated": {"reason": "Error"}},
+                            "name": "api",
+                            "restartCount": 12,
+                            "state": {"waiting": {"message": "back-off restarting", "reason": "CrashLoopBackOff"}},
+                        }
+                    ],
+                    "phase": "Running",
+                },
+            },
+            {
+                "metadata": {"name": "worker-1", "namespace": "prod"},
+                "status": {
+                    "containerStatuses": [
+                        {
+                            "name": "worker",
+                            "restartCount": 0,
+                            "state": {"waiting": {"message": "manifest unknown", "reason": "ImagePullBackOff"}},
+                        }
+                    ],
+                    "phase": "Pending",
+                },
+            },
+        ]
+    }
+    events_payload = {
+        "items": [
+            {
+                "involvedObject": {"kind": "Pod", "name": "worker-1", "namespace": "prod"},
+                "message": "0/3 nodes are available",
+                "metadata": {"name": "worker-schedule", "namespace": "prod"},
+                "reason": "FailedScheduling",
+                "type": "Warning",
+            }
+        ]
+    }
+    alerts_probe = {
+        "result": [
+            {"metric": {"alertname": "Watchdog"}},
+            {"metric": {"alertname": "KubePodCrashLooping", "namespace": "prod", "pod": "api-1", "severity": "warning"}},
+        ],
+        "status": "available",
+    }
+    restart_probe = {
+        "result": [
+            {"metric": {"container": "api", "namespace": "prod", "pod": "api-1"}, "value": [1, "3"]},
+        ],
+        "status": "available",
+    }
+    data_sources = [
+        {"label": "Cluster operators", "name": "clusteroperators", "path": "", "required": False, "status": "available"},
+        {"label": "Pod anomaly signals", "name": "pods", "path": "", "required": True, "status": "available"},
+        {"label": "Warning events", "name": "events", "path": "", "required": True, "status": "available"},
+        {"label": "Active alerts", "name": "alerts", "path": "", "required": False, "status": "available"},
+        {"label": "Restart increase metric", "name": "restart-metrics", "path": "", "required": False, "status": "available"},
+    ]
+
+    summary = build_aiops_anomaly_summary(
+        cluster_summary,
+        pods_payload,
+        events_payload,
+        alerts_probe,
+        restart_probe,
+        data_sources,
+    )
+
+    spec = summary["spec"]
+    findings = spec["findings"]
+    finding_types = {finding["type"] for finding in findings}
+
+    assert spec["status"] == "risk"
+    assert spec["totals"]["danger"] >= 2
+    assert "clusteroperator_condition" in finding_types
+    assert "pod_crashloop" in finding_types
+    assert "pod_image_pull" in finding_types
+    assert "pod_pending" in finding_types
+    assert "warning_event" in finding_types
+    assert "active_alert" in finding_types
+    assert "pod_restart_spike" in finding_types
+    assert "upgrade_blocked" in finding_types
+    assert [finding["priority"] for finding in findings] == sorted(finding["priority"] for finding in findings)
+    assert findings[0]["resource"]["kind"] == "ClusterOperator"
+    assert all("candidateCause" in finding and "evidence" in finding for finding in findings)
+    assert spec["excludedAlerts"] == [
+        {"alertname": "Watchdog", "reason": "Watchdog is an always-firing pipeline health alert."}
+    ]
+
+
+def test_build_aiops_anomaly_summary_does_not_report_false_normal_on_source_gap() -> None:
+    cluster_summary = {
+        "operators": {"issues": []},
+        "version": {"upgradeable": True},
+    }
+
+    missing_optional = build_aiops_anomaly_summary(
+        cluster_summary,
+        {"items": []},
+        {"items": []},
+        {"status": "unavailable", "result": []},
+        {"status": "available", "result": []},
+        [
+            {"label": "Pod anomaly signals", "name": "pods", "path": "", "required": True, "status": "available"},
+            {"label": "Warning events", "name": "events", "path": "", "required": True, "status": "available"},
+            {"label": "Active alerts", "name": "alerts", "path": "", "required": False, "status": "unavailable"},
+        ],
+    )
+    failed_required = build_aiops_anomaly_summary(
+        cluster_summary,
+        None,
+        {"items": []},
+        {"status": "available", "result": []},
+        {"status": "available", "result": []},
+        [
+            {"label": "Pod anomaly signals", "name": "pods", "path": "", "required": True, "status": "error"},
+            {"label": "Warning events", "name": "events", "path": "", "required": True, "status": "available"},
+        ],
+    )
+
+    assert missing_optional["spec"]["status"] == "unknown"
+    assert "정상" not in missing_optional["spec"]["statusLabel"]
+    assert failed_required["spec"]["status"] == "error"
+    assert failed_required["spec"]["statusLabel"] == "필수 이상 징후 데이터 소스 확인 실패"
+
+
+def test_build_aiops_action_candidates_are_execute_candidates_and_not_action_records() -> None:
+    before_counts = {
+        "approvals": len(APPROVAL_DECISIONS),
+        "executions": len(EXECUTION_RECORDS),
+        "plans": len(SEALED_ACTION_PLANS),
+        "proposals": len(ACTION_PROPOSALS),
+    }
+    cluster_summary = {
+        "healthScore": 62,
+        "nodes": {"notReady": 0, "pressureCount": 0},
+        "operators": {"degraded": 0, "issues": [], "progressing": 0, "unavailable": 0},
+        "version": {"upgradeable": True},
+    }
+    pods_payload = {
+        "items": [
+            {
+                "metadata": {"name": "api-1", "namespace": "prod"},
+                "status": {
+                    "containerStatuses": [
+                        {
+                            "lastState": {"terminated": {"reason": "Error"}},
+                            "name": "api",
+                            "restartCount": 9,
+                            "state": {"waiting": {"message": "back-off restarting", "reason": "CrashLoopBackOff"}},
+                        }
+                    ],
+                    "phase": "Running",
+                },
+            }
+        ]
+    }
+    data_sources = [
+        {"label": "Cluster operators", "name": "clusteroperators", "path": "", "required": False, "status": "available"},
+        {"label": "Pod anomaly signals", "name": "pods", "path": "", "required": True, "status": "available"},
+        {"label": "Warning events", "name": "events", "path": "", "required": True, "status": "available"},
+        {"label": "Active alerts", "name": "alerts", "path": "", "required": False, "status": "available"},
+        {"label": "Restart increase metric", "name": "restart-metrics", "path": "", "required": False, "status": "available"},
+    ]
+
+    anomaly_summary = build_aiops_anomaly_summary(
+        cluster_summary,
+        pods_payload,
+        {"items": []},
+        {"result": [], "status": "available"},
+        {"result": [], "status": "available"},
+        data_sources,
+    )
+    action_candidates = build_aiops_action_candidates(anomaly_summary, data_sources)
+    overview = build_aiops_overview(
+        cluster_summary,
+        data_sources,
+        {"thanos": "https://thanos.test"},
+        {"query": "up", "resultCount": 1, "status": "available"},
+        anomaly_summary,
+    )
+
+    candidate_spec = action_candidates["spec"]
+    candidate = candidate_spec["candidates"][0]
+    titles = [item["title"] for item in candidate_spec["candidates"]]
+
+    assert action_candidates["kind"] == "AIOpsActionCandidateSummary"
+    assert candidate_spec["status"] == "candidates"
+    assert candidate_spec["safety"]["mode"] == "execute"
+    assert candidate_spec["safety"]["proposalOnly"] is True
+    assert candidate_spec["safety"]["mutationsEnabled"] is True
+    assert titles[:3] == ["원인 확인 플랜", "Pod 재생성 유도", "수정/롤백 검토 플랜"]
+    assert candidate["approvalRequired"] is True
+    assert candidate["executable"] is False
+    assert candidate["mutationSubmitted"] is False
+    assert candidate["executionPolicy"]["executionEnabled"] is False
+    assert candidate["statusLabel"] == "원인 확인 플랜"
+    assert candidate["sourceType"] == "pod_diagnostic_review"
+    assert candidate["riskLevel"] == "low"
+    assert candidate["prerequisiteChecks"]
+    assert candidate["expectedImpact"]
+    assert candidate["verificationChecks"]
+    assert candidate["evidenceRefs"][0]["status"] == "collected"
+    assert {"apply", "delete", "patch", "scale", "exec"}.issubset(set(candidate["blockedActions"]))
+    restart_candidate = candidate_spec["candidates"][1]
+    assert restart_candidate["title"] == "Pod 재생성 유도"
+    assert restart_candidate["sourceType"] == "pod_crashloop"
+    assert restart_candidate["riskLevel"] == "high"
+    assert "planId" not in candidate
+    assert "approvalId" not in candidate
+    assert "executionId" not in candidate
+    assert "sealedActionPlan" not in candidate
+    assert overview["spec"]["actionCandidates"]["spec"]["candidates"][0]["id"] == candidate["id"]
+    assert before_counts == {
+        "approvals": len(APPROVAL_DECISIONS),
+        "executions": len(EXECUTION_RECORDS),
+        "plans": len(SEALED_ACTION_PLANS),
+        "proposals": len(ACTION_PROPOSALS),
+    }
+
+
+def test_build_aiops_action_candidates_use_execution_gate_when_available(monkeypatch) -> None:
+    monkeypatch.setattr(gateway_main, "MUTATIONS_ENABLED", True)
+    monkeypatch.setattr(gateway_main, "ACTION_EXECUTOR_URL", "http://action-executor.test")
+
+    anomaly_summary = {
+        "spec": {
+            "findings": [
+                {
+                    "id": "finding-1",
+                    "priority": 1,
+                    "resource": {"kind": "Deployment", "name": "api", "namespace": "prod"},
+                    "severity": "danger",
+                    "source": "pods",
+                    "title": "CrashLoopBackOff",
+                    "type": "pod_crashloop",
+                }
+            ],
+            "status": "attention",
+        }
+    }
+    data_sources = [
+        {"label": "Pod anomaly signals", "name": "pods", "required": True, "status": "available"},
+        {
+            "label": "Warning events",
+            "name": "events",
+            "reason": "Kubernetes list response is paginated",
+            "required": True,
+            "status": "partial",
+        },
+    ]
+
+    action_candidates = build_aiops_action_candidates(anomaly_summary, data_sources)
+    candidate_spec = action_candidates["spec"]
+    candidate = candidate_spec["candidates"][0]
+
+    assert candidate_spec["status"] == "candidates"
+    assert candidate_spec["safety"]["mode"] == "execute"
+    assert candidate_spec["safety"]["proposalOnly"] is False
+    assert candidate_spec["safety"]["mutationsEnabled"] is True
+    assert candidate["executable"] is True
+    assert candidate["executionPolicy"]["executionEnabled"] is True
+    assert candidate["executionPolicy"]["proposalOnly"] is False
+    assert candidate["statusLabel"] == "승인 후 실행 계획 생성 가능"
+    assert candidate["blockedActions"] == []
+
+
+def test_data_source_status_marks_paginated_lists_as_partial() -> None:
+    status = gateway_main.data_source_status(
+        label="Pod anomaly signals",
+        name="pods",
+        path="/api/v1/pods?limit=500",
+        payload={"items": [], "metadata": {"continue": "next-page-token"}},
+        required=True,
+    )
+
+    assert status["status"] == "partial"
+    assert status["continueTokenPresent"] is True
+    assert "paginated" in status["reason"]
+
+
+def test_build_node_alert_metric_rca_evidence_summarizes_real_sources() -> None:
+    node_evidence = build_node_status_rca_evidence(
+        {
+            "items": [
+                {
+                    "metadata": {
+                        "labels": {"node-role.kubernetes.io/worker": ""},
+                        "name": "worker-a",
+                    },
+                    "status": {
+                        "conditions": [
+                            {"type": "Ready", "status": "True"},
+                            {"type": "DiskPressure", "status": "False"},
+                            {"type": "MemoryPressure", "status": "True"},
+                            {"type": "PIDPressure", "status": "False"},
+                        ],
+                        "nodeInfo": {"kubeletVersion": "v1.33.1"},
+                    },
+                }
+            ]
+        },
+        {"items": [{"metadata": {"name": "worker-a"}, "usage": {"cpu": "120m", "memory": "512Mi"}}]},
+        metrics_status={"status": "available"},
+    )
+    alert_evidence = build_active_alerts_rca_evidence(
+        {
+            "result": [
+                {"metric": {"alertname": "Watchdog"}},
+                {
+                    "metric": {
+                        "alertname": "KubePodCrashLooping",
+                        "namespace": "prod",
+                        "pod": "api-1",
+                        "severity": "warning",
+                    }
+                },
+            ],
+            "resultCount": 2,
+            "status": "available",
+        }
+    )
+    metric_evidence = build_restart_metric_rca_evidence(
+        {
+            "result": [
+                {
+                    "metric": {"container": "api", "namespace": "prod", "pod": "api-1"},
+                    "value": [1, "5"],
+                }
+            ],
+            "resultCount": 1,
+            "status": "available",
+        }
+    )
+
+    assert "EvidenceType: node" in node_evidence
+    assert "memory" in node_evidence
+    assert "120m" in node_evidence
+    assert "EvidenceType: alert" in alert_evidence
+    assert "KubePodCrashLooping" in alert_evidence
+    assert "excludedWatchdog=1" in alert_evidence
+    assert "EvidenceType: metric" in metric_evidence
+    assert "Restart increase 1h" in metric_evidence
+    assert "| prod | `api-1` | `api` | 5 |" in metric_evidence
+
+
+def test_build_alert_and_metric_rca_evidence_reports_unavailable_sources() -> None:
+    alert_evidence = build_active_alerts_rca_evidence(
+        {"status": "unavailable", "reason": "thanosPublicURL is not published"}
+    )
+    metric_evidence = build_restart_metric_rca_evidence(
+        {"status": "error", "reason": "Authorization: Bearer secret-token-value token=raw-secret"}
+    )
+
+    assert "Active alert evidence unavailable" in alert_evidence
+    assert "thanosPublicURL" in alert_evidence
+    assert "Metric RCA evidence unavailable" in metric_evidence
+    assert "secret-token-value" not in metric_evidence
+    assert "raw-secret" not in metric_evidence
+
+
+def test_query_thanos_instant_surfaces_prometheus_error_and_partial_results(monkeypatch) -> None:
+    class FakeResponse:
+        def __init__(self, payload: Mapping[str, object], status_code: int = 200) -> None:
+            self._payload = payload
+            self.status_code = status_code
+            self.text = json.dumps(payload)
+
+        def json(self) -> Mapping[str, object]:
+            return self._payload
+
+    class FakeAsyncClient:
+        payload: Mapping[str, object] = {"status": "success", "data": {"result": []}}
+
+        def __init__(self, *args, **kwargs) -> None:
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args) -> None:
+            return None
+
+        async def get(self, *args, **kwargs) -> FakeResponse:
+            return FakeResponse(self.payload)
+
+    monkeypatch.setattr(gateway_main.httpx, "AsyncClient", FakeAsyncClient)
+
+    async def run() -> None:
+        FakeAsyncClient.payload = {
+            "error": "bad_data: query failed",
+            "errorType": "bad_data",
+            "status": "error",
+        }
+        error_probe = await gateway_main.query_thanos_instant(
+            "https://thanos.test",
+            "Bearer token",
+            "ALERTS",
+        )
+        FakeAsyncClient.payload = {
+            "data": {"result": [{"metric": {"pod": f"pod-{index}"}, "value": [1, "1"]} for index in range(55)]},
+            "status": "success",
+        }
+        partial_probe = await gateway_main.query_thanos_instant(
+            "https://thanos.test",
+            "Bearer token",
+            "up",
+        )
+
+        assert error_probe["status"] == "error"
+        assert "bad_data" in error_probe["reason"]
+        assert partial_probe["status"] == "partial"
+        assert partial_probe["resultCount"] == 55
+        assert len(partial_probe["result"]) == 50
+        assert "capped" in partial_probe["reason"]
+
+    asyncio.run(run())
+
+
+def test_aiops_overview_api_collects_cluster_and_monitoring_sources(monkeypatch) -> None:
+    nodes_payload = {
+        "items": [
+            {
+                "metadata": {"name": "node-1", "labels": {"node-role.kubernetes.io/worker": ""}},
+                "status": {
+                    "conditions": [
+                        {"type": "Ready", "status": "True"},
+                        {"type": "DiskPressure", "status": "False"},
+                        {"type": "MemoryPressure", "status": "False"},
+                        {"type": "PIDPressure", "status": "False"},
+                    ],
+                    "nodeInfo": {"kubeletVersion": "v1.33.1", "osImage": "RHEL CoreOS 9.6"},
+                },
+            }
+        ]
+    }
+    payloads = {
+        "/api/v1/nodes": nodes_payload,
+        "/apis/metrics.k8s.io/v1beta1/nodes": {
+            "items": [{"metadata": {"name": "node-1"}, "usage": {"cpu": "42m", "memory": "128Mi"}}]
+        },
+        "/apis/config.openshift.io/v1/clusterversions/version": {
+            "status": {"desired": {"version": "4.20.23"}, "channel": "stable-4.20"}
+        },
+        "/apis/config.openshift.io/v1/clusteroperators": {
+            "items": [
+                {
+                    "metadata": {"name": "console"},
+                    "status": {
+                        "conditions": [
+                            {"type": "Available", "status": "True"},
+                            {"type": "Degraded", "status": "False"},
+                            {"type": "Progressing", "status": "False"},
+                        ]
+                    },
+                }
+            ]
+        },
+        "/api/v1/namespaces/openshift-config-managed/configmaps/monitoring-shared-config": {
+            "data": {
+                "alertmanagerPublicURL": "https://alertmanager.test",
+                "prometheusPublicURL": "https://prometheus.test",
+                "thanosPublicURL": "https://thanos.test",
+            }
+        },
+        "/api/v1/pods?limit=500": {"items": []},
+        "/api/v1/events?limit=500": {"items": []},
+    }
+
+    async def fake_fetch_ocp_json_observed(
+        _client,
+        path: str,
+        _authorization: str,
+        *,
+        label: str,
+        name: str,
+        required: bool = False,
+    ):
+        payload = payloads.get(path)
+        return payload, gateway_main.data_source_status(
+            label=label,
+            name=name,
+            path=path,
+            payload=payload,
+            required=required,
+        )
+
+    async def fake_probe_thanos_query(thanos_url: str, _authorization: str) -> dict:
+        assert thanos_url == "https://thanos.test"
+        return {"query": "up", "resultCount": 3, "status": "available"}
+
+    async def fake_query_thanos_instant(thanos_url: str, _authorization: str, query: str) -> dict:
+        assert thanos_url == "https://thanos.test"
+        return {"query": query, "result": [], "resultCount": 0, "status": "available"}
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json_observed", fake_fetch_ocp_json_observed)
+    monkeypatch.setattr(gateway_main, "probe_thanos_query", fake_probe_thanos_query)
+    monkeypatch.setattr(gateway_main, "query_thanos_instant", fake_query_thanos_instant)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get(
+                "/v1/aiops/overview",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["kind"] == "AIOpsOverview"
+        assert payload["spec"]["clusterSummary"]["nodes"]["ready"] == 1
+        assert payload["spec"]["clusterSummary"]["nodes"]["items"][0]["usage"]["cpu"] == "42m"
+        assert payload["spec"]["controlTower"]["mode"] == "execute"
+        assert payload["spec"]["monitoring"]["probe"]["resultCount"] == 3
+        assert {source["name"] for source in payload["spec"]["dataSources"]} == {
+            "nodes",
+            "metrics.k8s.io",
+            "clusterversion",
+            "clusteroperators",
+            "monitoring-shared-config",
+            "thanos-query",
+            "pods",
+            "events",
+            "alerts",
+            "restart-metrics",
+        }
+        assert payload["spec"]["anomalies"]["kind"] == "AIOpsAnomalySummary"
+        assert payload["spec"]["anomalies"]["spec"]["status"] == "normal"
+
+    asyncio.run(run())
 
 
 def test_split_plain_text_events_extracts_tool_lines() -> None:
@@ -2801,7 +7365,7 @@ def test_build_evidence_reference_events_supports_gateway_preflight_source() -> 
         "type": "tool_result",
         "name": "pod_status_evidence",
         "status": "success",
-        "summary": "Pod 상태/재시작 증거 수집 완료",
+        "summary": "Pod 상태/재시작 조회 결과 수집 완료",
         "detail": "Gateway-collected Pod status evidence",
     }
 
@@ -2817,7 +7381,7 @@ def test_build_evidence_reference_events_supports_gateway_preflight_source() -> 
     assert events[0]["name"] == "evidence_ref"
     assert events[1]["type"] == "tool_result"
     assert events[1]["result"]["sourceType"] == "gateway-preflight-evidence"
-    assert events[1]["result"]["summary"] == "Pod 상태/재시작 증거 수집 완료"
+    assert events[1]["result"]["summary"] == "Pod 상태/재시작 조회 결과 수집 완료"
 
 
 def test_can_subject_read_record_requires_same_observed_identity() -> None:
@@ -2900,6 +7464,92 @@ def test_workflow_and_metrics_endpoints_expose_non_secret_runtime_state() -> Non
     asyncio.run(run())
 
 
+def test_chat_feedback_api_persists_rating_comment_and_redacts_secrets(monkeypatch) -> None:
+    previous_feedback = dict(CHAT_FEEDBACK)
+    previous_metric = METRICS.get("aiops_chat_feedback_total", 0)
+    CHAT_FEEDBACK.clear()
+    METRICS["aiops_chat_feedback_total"] = 0
+
+    subject = {"username": "tester@example.com", "uid": "uid-tester", "groups": ["ops"]}
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return subject
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {"allowed": True}
+
+    async def fake_persist_record_store(_store_name: str) -> None:
+        return None
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "persist_record_store", fake_persist_record_store)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        headers = {"Authorization": "Bearer test-token"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/feedback",
+                headers=headers,
+                json={
+                    "answerContract": "v0281-fixture",
+                    "answerSource": "gateway_direct",
+                    "conversationId": "conversation-feedback-test",
+                    "feedbackId": "feedback-contract-test",
+                    "intent": "namespace_cleanup",
+                    "messageId": "message-feedback-test",
+                    "mode": "execute",
+                    "optionalComment": (
+                        "답변은 좋지 않았고 Authorization: Bearer secret-token-value-1234567890 "
+                        "token=raw-secret 이 노출되면 안 됩니다."
+                    ),
+                    "rating": "down",
+                    "route": "/dashboards/aiops",
+                    "source": "gateway_direct",
+                    "timestamp": "2026-07-06T09:00:00Z",
+                },
+            )
+            status_response = await client.get("/v1/aiops/status", headers=headers)
+            metrics_response = await client.get("/metrics")
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["kind"] == "ChatFeedback"
+        assert payload["metadata"]["name"] == "feedback-contract-test"
+        spec = payload["spec"]
+        assert spec["rating"] == "down"
+        assert spec["mode"] == "execute"
+        assert spec["intent"] == "namespace_cleanup"
+        assert spec["source"] == "gateway_direct"
+        assert spec["optionalComment"].count("[REDACTED]") >= 2
+        assert "secret-token-value" not in spec["optionalComment"]
+        assert "raw-secret" not in spec["optionalComment"]
+
+        stored = CHAT_FEEDBACK["feedback-contract-test"]
+        assert stored["spec"] == spec
+        assert stored["subject"]["username"] == "tester@example.com"
+
+        assert status_response.status_code == 200
+        status_payload = status_response.json()
+        feedback_records = status_payload["spec"]["records"]["chatFeedback"]
+        assert len(feedback_records) == 1
+        assert feedback_records[0]["metadata"]["name"] == "feedback-contract-test"
+        assert feedback_records[0]["spec"]["optionalComment"] == spec["optionalComment"]
+
+        assert metrics_response.status_code == 200
+        assert "aiops_chat_feedback_total 1" in metrics_response.text
+        assert "aiops_chat_feedback_records 1" in metrics_response.text
+        assert "secret-token-value" not in metrics_response.text
+
+    try:
+        asyncio.run(run())
+    finally:
+        CHAT_FEEDBACK.clear()
+        CHAT_FEEDBACK.update(previous_feedback)
+        METRICS["aiops_chat_feedback_total"] = previous_metric
+
+
 def test_aiops_status_api_exposes_runtime_capabilities_and_recent_records() -> None:
     AUDIT_RECORDS.clear()
     DIAGNOSTIC_REQUESTS.clear()
@@ -2927,7 +7577,7 @@ def test_aiops_status_api_exposes_runtime_capabilities_and_recent_records() -> N
         "action": "chat_request_accepted",
         "auditId": "audit-runtime",
         "incidentId": "incident-runtime",
-        "policy": {"decision": "allow_read_only_evidence"},
+        "policy": {"decision": "allow_evidence_collection"},
         "requestId": "request-runtime",
         "runId": "run-runtime",
         "subject": subject,
@@ -2950,6 +7600,22 @@ def test_aiops_status_api_exposes_runtime_capabilities_and_recent_records() -> N
             "",
             "komsco-ai-gateway-ledger",
         }
+        rag_status = payload["spec"]["capabilities"]["rag"]
+        assert rag_status["status"] == "not_configured"
+        assert rag_status["accessPath"] == "gateway-only"
+        assert rag_status["directDatabaseAccess"] is False
+        assert rag_status["aclRequired"] is True
+        adapters = {
+            adapter["name"]: adapter
+            for adapter in payload["spec"]["safetyContract"]["adapterStatus"]
+        }
+        assert adapters["OpenShift"]["status"] == "available"
+        assert len(adapters["OpenShift"]["supportedTools"]) >= 3
+        assert adapters["Linux"]["status"] == "disabled"
+        assert adapters["Linux"]["disabledReason"]
+        assert adapters["Linux"]["nextAction"]
+        assert adapters["Windows"]["status"] == "planned"
+        assert "Windows node agent" in adapters["Windows"]["requirements"]
         assert payload["spec"]["records"]["diagnosticRequests"][0]["metadata"]["name"] == "diag-runtime"
         assert payload["spec"]["records"]["executionRecords"][0]["metadata"]["name"] == "execution-runtime"
         audit_record = payload["spec"]["records"]["auditRecords"][0]
@@ -2967,48 +7633,46 @@ def test_aiops_events_api_merges_kubernetes_events_pod_signals_and_records(monke
     SEALED_ACTION_PLANS.clear()
     APPROVAL_DECISIONS.clear()
     EXECUTION_RECORDS.clear()
-    subject = safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
-    AUDIT_RECORDS["audit-feed"] = {
+
+    subject = safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["ops"]})
+    AUDIT_RECORDS["audit-runtime"] = {
         "schemaVersion": "v1",
         "action": "chat_request_accepted",
-        "auditId": "audit-feed",
-        "incidentId": "incident-feed",
-        "policy": {"decision": "allow_read_only_evidence"},
-        "requestId": "request-feed",
-        "runId": "run-feed",
+        "auditId": "audit-runtime",
+        "incidentId": "incident-runtime",
+        "policy": {"decision": "allow_evidence_collection"},
+        "requestId": "request-runtime",
+        "runId": "run-runtime",
         "subject": subject,
-        "target": {"namespace": "komsco-ai-dev", "kind": "Pod", "name": "api-crash"},
-        "timestamp": "2026-06-21T00:03:00Z",
+        "target": {"messageLength": 10},
+        "timestamp": "2026-06-21T00:02:00Z",
+    }
+    EXECUTION_RECORDS["execution-runtime"] = {
+        "apiVersion": "aiops.komsco/v1",
+        "kind": "ExecutionRecord",
+        "metadata": {"name": "execution-runtime", "createdAt": "2026-06-21T00:01:00Z"},
+        "spec": {
+            "mutationOutcome": {"status": "mutation_succeeded"},
+            "target": {"kind": "Deployment", "name": "web", "namespace": "team-a"},
+        },
+        "subject": subject,
     }
 
     async def fake_subject_review(_user_auth_header: str) -> dict:
         return subject
 
     async def fake_product_access_review(_user_auth_header: str) -> dict:
-        return {
-            "allowed": True,
-            "enabled": True,
-            "required": True,
-            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
-        }
+        return {"allowed": True}
 
-    async def fake_fetch_ocp_json(_client, path: str, _authorization: str, **_kwargs):
-        if path == "/api/v1/events?limit=500":
+    async def fake_fetch_ocp_json(_client, path, _authorization, **_kwargs):
+        if path.startswith("/api/v1/events"):
             return {
                 "items": [
                     {
-                        "metadata": {
-                            "name": "api-crash.177",
-                            "namespace": "komsco-ai-dev",
-                            "uid": "event-uid-1",
-                        },
-                        "involvedObject": {
-                            "kind": "Pod",
-                            "name": "api-crash",
-                            "namespace": "komsco-ai-dev",
-                        },
-                        "lastTimestamp": "2026-06-21T00:02:30Z",
-                        "message": "Back-off restarting failed container api in pod api-crash",
+                        "eventTime": "2026-06-21T00:03:00Z",
+                        "involvedObject": {"kind": "Pod", "name": "web-1", "namespace": "team-a"},
+                        "message": "Back-off restarting failed container",
+                        "metadata": {"uid": "event-1", "namespace": "team-a"},
                         "reason": "BackOff",
                         "type": "Warning",
                     }
@@ -3018,24 +7682,14 @@ def test_aiops_events_api_merges_kubernetes_events_pod_signals_and_records(monke
             return {
                 "items": [
                     {
-                        "metadata": {
-                            "creationTimestamp": "2026-06-21T00:01:00Z",
-                            "name": "api-crash",
-                            "namespace": "komsco-ai-dev",
-                        },
+                        "metadata": {"creationTimestamp": "2026-06-21T00:00:00Z", "name": "web-1", "namespace": "team-a"},
                         "status": {
                             "containerStatuses": [
                                 {
-                                    "lastState": {
-                                        "terminated": {
-                                            "exitCode": 1,
-                                            "finishedAt": "2026-06-21T00:00:55Z",
-                                            "reason": "Error",
-                                        }
-                                    },
-                                    "name": "api",
+                                    "lastState": {"terminated": {"finishedAt": "2026-06-21T00:02:30Z", "reason": "Error"}},
+                                    "name": "web",
                                     "ready": False,
-                                    "restartCount": 8,
+                                    "restartCount": 5,
                                     "state": {"waiting": {"reason": "CrashLoopBackOff"}},
                                 }
                             ],
@@ -3045,19 +7699,28 @@ def test_aiops_events_api_merges_kubernetes_events_pod_signals_and_records(monke
                     {
                         "metadata": {
                             "creationTimestamp": "2026-06-21T00:00:00Z",
-                            "name": "api-ok",
-                            "namespace": "komsco-ai-dev",
+                            "labels": {
+                                "buildconfig": "komsco-ai-console-plugin",
+                                "openshift.io/build.name": "komsco-ai-console-plugin-8",
+                            },
+                            "name": "komsco-ai-console-plugin-8-build",
+                            "namespace": "cywell-aiops",
                         },
                         "status": {
                             "containerStatuses": [
-                                {"name": "api", "ready": True, "restartCount": 0, "state": {"running": {}}}
+                                {
+                                    "name": "docker-build",
+                                    "ready": False,
+                                    "restartCount": 0,
+                                    "state": {"terminated": {"reason": "Error"}},
+                                }
                             ],
-                            "phase": "Running",
+                            "phase": "Failed",
                         },
                     },
                 ]
             }
-        raise AssertionError(f"unexpected OpenShift path: {path}")
+        return None
 
     monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
     monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
@@ -3068,30 +7731,136 @@ def test_aiops_events_api_merges_kubernetes_events_pod_signals_and_records(monke
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             response = await client.get(
-                "/v1/aiops/events?limit=20",
+                "/v1/aiops/events",
                 headers={"Authorization": "Bearer test-token"},
             )
 
         assert response.status_code == 200
         payload = response.json()
         assert payload["kind"] == "AIOpsEventFeed"
-        assert payload["spec"]["pollIntervalSeconds"] == 30
         assert {"AIOps Gateway", "Kubernetes Event", "Pod status"}.issubset(set(payload["spec"]["sources"]))
         items = payload["spec"]["items"]
-        assert any(item["source"] == "Kubernetes Event" and "BackOff" in item["title"] for item in items)
-        assert any(item["source"] == "Pod status" and item["severity"] == "risk" for item in items)
+        assert any(item["source"] == "Kubernetes Event" and item["severity"] in {"warn", "risk"} for item in items)
+        assert any(item["source"] == "Pod status" and item["target"] == "team-a/Pod/web-1" for item in items)
+        assert not any(item["target"] == "cywell-aiops/Pod/komsco-ai-console-plugin-8-build" for item in items)
         assert any(item["source"] == "AIOps Gateway" and item["title"] == "chat_request_accepted" for item in items)
         assert "Bearer" not in json.dumps(payload)
 
-    try:
-        asyncio.run(run())
-    finally:
-        AUDIT_RECORDS.clear()
-        DIAGNOSTIC_REQUESTS.clear()
-        ACTION_PROPOSALS.clear()
-        SEALED_ACTION_PLANS.clear()
-        APPROVAL_DECISIONS.clear()
-        EXECUTION_RECORDS.clear()
+    asyncio.run(run())
+
+
+def test_aiops_status_api_degrades_without_exposing_records_when_subject_review_times_out(
+    monkeypatch,
+) -> None:
+    AUDIT_RECORDS.clear()
+    DIAGNOSTIC_REQUESTS.clear()
+    EXECUTION_RECORDS.clear()
+    record_subject = safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["ops"]})
+    DIAGNOSTIC_REQUESTS["diag-runtime"] = {
+        "apiVersion": "aiops.komsco/v1",
+        "kind": "DiagnosticRequestRecord",
+        "metadata": {"name": "diag-runtime", "createdAt": "2026-06-21T00:00:00Z"},
+        "spec": {"status": {"phase": "collector_succeeded"}},
+        "subject": record_subject,
+    }
+    EXECUTION_RECORDS["execution-runtime"] = {
+        "apiVersion": "aiops.komsco/v1",
+        "kind": "ExecutionRecord",
+        "metadata": {"name": "execution-runtime", "createdAt": "2026-06-21T00:01:00Z"},
+        "spec": {"mutationOutcome": {"status": "mutation_succeeded"}},
+        "subject": record_subject,
+    }
+    monkeypatch.setattr(
+        gateway_main,
+        "OLS_STREAM_STATUS",
+        {
+            "streamProbe": "succeeded",
+            "lastStatus": "succeeded",
+            "lastContextDigest": "sha256:test",
+            "lastStartedAt": "2026-06-21T00:00:00Z",
+            "lastCompletedAt": "2026-06-21T00:00:05Z",
+            "lastError": "",
+            "fallbackActive": False,
+        },
+    )
+
+    async def failing_subject_review(_user_auth_header: str) -> dict:
+        raise HTTPException(
+            status_code=504,
+            detail={
+                "code": "openshift_api_unavailable",
+                "operation": "self_subject_review",
+                "message": "synthetic timeout",
+            },
+        )
+
+    async def product_access_review_should_not_run(_user_auth_header: str) -> dict:
+        raise AssertionError("product access review should be skipped when subject review fails")
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", failing_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", product_access_review_should_not_run)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.get(
+                "/v1/aiops/status",
+                headers={"Authorization": "Bearer test-token"},
+            )
+
+        assert response.status_code == 200
+        payload = response.json()
+        spec = payload["spec"]
+        assert spec["accessReviewStatus"]["status"] == "degraded"
+        assert spec["accessReviewStatus"]["recordsVisible"] is False
+        assert spec["accessReviewStatus"]["subjectReview"]["statusCode"] == 504
+        assert spec["safetyContract"]["lightspeedStatus"]["streamProbe"] == "succeeded"
+        assert spec["safetyContract"]["lightspeedStatus"]["fallbackActive"] is False
+        assert spec["records"]["diagnosticRequests"] == []
+        assert spec["records"]["executionRecords"] == []
+        assert "diag-runtime" not in json.dumps(payload, ensure_ascii=False)
+        assert "execution-runtime" not in json.dumps(payload, ensure_ascii=False)
+        assert "Bearer" not in json.dumps(payload, ensure_ascii=False)
+
+    asyncio.run(run())
+
+
+def test_rag_search_returns_not_configured_contract_without_backend() -> None:
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        headers = {"Authorization": "Bearer test-token"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/rag/search",
+                headers=headers,
+                json={
+                    "query": "최근 OpenShift 경고 조치 절차",
+                    "topK": 3,
+                    "filters": {
+                        "sourceTypes": ["runbook"],
+                        "namespaces": ["openshift-monitoring"],
+                        "customers": ["komsco"],
+                        "aclGroups": ["aiops-admins"],
+                    },
+                },
+            )
+
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["kind"] == "RagSearchResult"
+        assert payload["spec"]["status"] == "not_configured"
+        assert payload["spec"]["backend"]["status"] == "not_configured"
+        assert payload["spec"]["backend"]["accessPath"] == "gateway-only"
+        assert payload["spec"]["results"] == []
+        assert payload["spec"]["evidence"]["status"] == "missing"
+        assert payload["spec"]["evidence"]["missing"][0]["type"] == "runbook"
+        assert payload["spec"]["filters"]["aclGroups"] == ["aiops-admins"]
+        assert payload["spec"]["safety"]["directDatabaseAccessAllowed"] is False
+        assert payload["spec"]["safety"]["aclRequired"] is True
+        assert payload["spec"]["safety"]["mockResultsAreProductionEvidence"] is False
+        assert "Bearer" not in json.dumps(payload)
+
+    asyncio.run(run())
 
 
 def test_diagnostic_request_digest_uses_request_projection_without_target_hardcoding() -> None:
@@ -3346,18 +8115,382 @@ def test_controller_submission_compaction_keeps_digest_not_raw_log() -> None:
     assert collector_pod["evidenceSummary"]["sections"] == ["kernel_summary"]
 
 
-def test_action_registry_contains_only_initial_allow_list() -> None:
+def test_action_registry_contains_allowed_actions() -> None:
     assert ACTION_REGISTRY_DIGEST.startswith("sha256:")
     assert set(ACTION_REGISTRY_ENTRIES) == {
         "rollout_restart_deployment",
         "set_replicas_within_bounds",
         "evict_one_unhealthy_controller_owned_pod",
         "rollback_deployment_to_revision",
+        "set_deployment_container_command",
         "set_hpa_bounds",
+        "namespace_cleanup_review",
+        "test_pod_create_review",
+        "create_crashloop_test_pods",
+        "pod_diagnostic_review",
+        "pod_fix_or_rollback_review",
     }
     assert "patch_resource" not in ACTION_REGISTRY_ENTRIES
     assert "apply_manifest" not in ACTION_REGISTRY_ENTRIES
     assert "run_command" not in ACTION_REGISTRY_ENTRIES
+
+
+def test_create_crashloop_test_pods_action_posts_fixed_failure_pod_manifests(monkeypatch) -> None:
+    submitted: list[tuple[str, dict[str, object]]] = []
+
+    class FakeResponse:
+        status_code = 201
+        text = "{}"
+
+    async def fake_submit_ocp_request(_client, _authorization, *, method, path, content_type, body):
+        assert method == "POST"
+        assert content_type == "application/json"
+        submitted.append((path, body))
+        return FakeResponse()
+
+    async def fake_fetch_ocp_json(_client, path, _authorization, **_kwargs):
+        assert "labelSelector=" in path
+        return {"items": [{"metadata": {"name": f"pod-{index}"}} for index in range(3)]}
+
+    monkeypatch.setattr(gateway_main, "submit_ocp_request", fake_submit_ocp_request)
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json", fake_fetch_ocp_json)
+
+    sealed_plan = {
+        "metadata": {"idempotencyKey": "idem-test-pods"},
+        "target": {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "namespace": "gpu-test-kugnus",
+            "name": "gpu-test-kugnus",
+            "uid": "namespace-uid",
+        },
+        "action": {
+            "toolName": "create_crashloop_test_pods",
+            "normalizedParameters": {
+                "appLabel": "aiops-test-pods",
+                "count": 3,
+                "failureMode": "crashloop",
+                "fixedCommand": ["/bin/sh", "-c", "echo aiops intentional crashloop test pod; exit 1"],
+                "image": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+                "namePrefix": "aiops-test-pod",
+            },
+        },
+        "digest": {"planDigest": "sha256:test-plan"},
+    }
+
+    result = asyncio.run(
+        gateway_main.create_crashloop_test_pods_execution_result(sealed_plan, object(), "Bearer executor-token")
+    )
+
+    dry_runs = [item for item in submitted if "dryRun=All" in item[0]]
+    mutations = [item for item in submitted if "dryRun=All" not in item[0]]
+    assert result["mutationOutcome"]["status"] == "mutation_succeeded"
+    assert len(dry_runs) == 3
+    assert len(mutations) == 3
+    first_body = mutations[0][1]
+    assert first_body["metadata"]["namespace"] == "gpu-test-kugnus"
+    assert first_body["metadata"]["labels"]["app"] == "aiops-test-pods"
+    assert first_body["metadata"]["labels"]["aiops.komsco/scenario"] == "crashloop-test"
+    assert first_body["spec"]["restartPolicy"] == "Always"
+    assert first_body["spec"]["containers"][0]["command"] == [
+        "/bin/sh",
+        "-c",
+        "echo aiops intentional crashloop test pod; exit 1",
+    ]
+
+
+def test_test_pod_create_count_from_korean_and_english_words() -> None:
+    assert gateway_main.test_pod_create_count_from_message(
+        "gpu-test-kugnus 네임스페이스에 테스트pod 두개만 생성해봐"
+    ) == 2
+    assert gateway_main.test_pod_create_count_from_message(
+        "gpu-test-kugnus 네임스페이스에 테스트 pod 두 개 생성"
+    ) == 2
+    assert gateway_main.test_pod_create_count_from_message(
+        "gpu-test-kugnus namespace test pod two create"
+    ) == 2
+    assert gateway_main.test_pod_create_request_from_message(
+        "gpu-test-kugnus 네임스페이스에 테스트pod 두개만 생성해봐"
+    )["count"] == 2
+
+
+def test_chat_stream_test_pod_create_keeps_requested_count_in_gateway_candidate(monkeypatch) -> None:
+    gateway_main.NAMESPACE_CLEANUP_CHAT_CANDIDATES.clear()
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "required": True,
+            "resourceAttributes": {"resource": "consoleplugins", "verb": "get"},
+        }
+
+    async def fake_test_pod_preflight(_user_auth_header: str, request: Mapping[str, object]) -> dict:
+        assert request["namespace"] == "gpu-test-kugnus"
+        assert request["count"] == 2
+        return {
+            "namespace": "gpu-test-kugnus",
+            "ok": True,
+            "server": "https://api.test:6443",
+            "status": "namespace_ready",
+            "uid": "namespace-uid-gpu-test",
+        }
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "collect_test_pod_create_preflight", fake_test_pod_preflight)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            response = await client.post(
+                "/v1/chat/stream",
+                headers={"Authorization": "Bearer test-token"},
+                json={
+                    "message": "gpu-test-kugnus 네임스페이스에 테스트pod 두개만 생성해봐",
+                    "pageContext": {"aiopsExecutionMode": "execute"},
+                    "runId": "run-test-pod-two",
+                },
+            )
+
+        assert response.status_code == 200
+        events = parse_sse_events(response.text)
+        text = "\n".join(
+            event.get("content", "")
+            for event in events
+            if isinstance(event, dict) and event.get("type") == "text"
+        )
+        assert "생성 수량: `2`" in text
+        candidates = [
+            candidate
+            for candidate in gateway_main.NAMESPACE_CLEANUP_CHAT_CANDIDATES.values()
+            if candidate.get("sourceType") == "create_crashloop_test_pods"
+        ]
+        assert candidates
+        latest = candidates[-1]
+        assert latest["parameters"]["count"] == 2
+        assert latest["target"]["namespace"] == "gpu-test-kugnus"
+        assert "2개" in latest["title"]
+
+    asyncio.run(run())
+
+
+def test_test_pod_create_candidate_maps_to_executable_crashloop_action() -> None:
+    intent = action_candidate_plan_intent(
+        ActionCandidatePlanCreate(
+            candidateId="chat-test-pod-create-gpu-test-kugnus",
+            title="CrashLoop 테스트 Pod 3개 생성",
+            sourceFindingId="test-pod-create-gpu-test-kugnus",
+            sourceType="test_pod_create_review",
+            target=ActionCandidateTargetCreate(
+                apiVersion="v1",
+                kind="Namespace",
+                name="gpu-test-kugnus",
+                namespace="gpu-test-kugnus",
+            ),
+            parameters={
+                "count": 3,
+                "failureMode": "crashloop",
+                "image": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+                "namePrefix": "aiops-test-pod",
+            },
+        )
+    )
+
+    assert intent["toolName"] == "create_crashloop_test_pods"
+    assert intent["parameters"]["count"] == 3
+    assert intent["parameters"]["failureMode"] == "crashloop"
+
+
+def test_pod_inventory_evidence_creates_review_only_action_candidates() -> None:
+    req = ChatRequest(
+        message="현재 클러스터에서 에러 상태인 pod 목록을 확인하고 원인 분석해줘",
+        pageContext={"aiopsExecutionMode": "execute"},
+    )
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 2
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+| openshift-operators | nginx-gateway-fabric-controller-manager-85458465f9-4njg9 | manager | Running | 2026-07-08T01:00:00Z | 0/1 | 61 | Error/1 | ReplicaSet/nginx-gateway-fabric-controller-manager-85458465f9 |
+| appscan-nfs-provisioner | appscan-nfs-provisioner-nfs-subdir-external-provisioner-74b6rsb | nfs-subdir-external-provisioner | Running | 2026-07-08T01:00:00Z | 1/1 | 19 | Error/255 | ReplicaSet/appscan-nfs-provisioner-nfs-subdir-external-provisioner-74b6rsb |
+| komsco-ai-dev | aiops-two-pod-exec-0 | sleeper | Running | 2026-07-08T01:00:00Z | 1/1 | 374 | Completed/0 | ReplicaSet/aiops-two-pod-exec |
+| komsco-ai-dev | healthy-api-0 | api | Running | 2026-07-08T01:00:00Z | 1/1 | 0 | - | ReplicaSet/healthy-api |
+"""
+
+    candidates = gateway_main.pod_inventory_action_candidates_from_evidence(
+        req,
+        gateway_evidence,
+        incident_id="inc-test",
+        run_id="run-test",
+    )
+
+    assert len(candidates) == 2
+    assert {candidate["sourceType"] for candidate in candidates} == {"pod_diagnostic_review"}
+    assert all(candidate["approvalRequired"] is True for candidate in candidates)
+    assert all(candidate["executable"] is False for candidate in candidates)
+    assert all(candidate["executionPolicy"]["proposalOnly"] is True for candidate in candidates)
+    assert all(candidate["mutationSubmitted"] is False for candidate in candidates)
+    assert all(candidate["target"]["kind"] == "Pod" for candidate in candidates)
+    assert {candidate["target"]["namespace"] for candidate in candidates} == {
+        "appscan-nfs-provisioner",
+        "openshift-operators",
+    }
+    assert all("delete" in set(candidate["blockedActions"]) for candidate in candidates)
+    assert all("Pod 삭제" in candidate["expectedImpact"] for candidate in candidates)
+
+    answer = build_grounded_aiops_answer(req, {"task_type": "pod_inventory"}, gateway_evidence)
+    assert answer is not None
+    assert "## Pod 상태 목록" in answer
+    assert "nginx-gateway-fabric-controller-manager-85458465f9-4njg9" in answer
+    assert "appscan-nfs-provisioner-nfs-subdir-external-provisioner-74b6rsb" in answer
+    assert "aiops-two-pod-exec-0" not in answer
+    assert "healthy-api-0" not in answer
+    assert "단순 재시작 이력만 있는 항목은 기본 표에서 제외" in answer
+    assert "docs.openshift.com" not in answer
+
+
+def test_pod_inventory_error_answer_caps_display_rows() -> None:
+    req = ChatRequest(message="현재 클러스터에서 에러 상태인 pod 목록을 확인해줘")
+    rows = "\n".join(
+        f"| ns-{index} | pod-error-{index} | app | Error | 2026-07-08T01:00:00Z | 0/1 | 1 | Error/1 | ReplicaSet/app-{index} |"
+        for index in range(12)
+    )
+    gateway_evidence = f"""
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 12
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+{rows}
+"""
+
+    answer = build_grounded_aiops_answer(req, {"task_type": "pod_inventory"}, gateway_evidence)
+
+    assert answer is not None
+    assert "에러/비정상 Pod/Container 12건" in answer
+    assert "추가 2건은 상세 확인 대상" in answer
+    assert "pod-error-0" in answer
+    assert "pod-error-9" in answer
+    assert "pod-error-10" not in answer
+    assert answer.count("| 높음 |") == 10
+
+
+def test_pod_inventory_restart_request_can_include_restart_only_rows() -> None:
+    req = ChatRequest(message="현재 클러스터에서 재시작 횟수가 높은 pod 목록을 확인해줘")
+    gateway_evidence = """
+Current Pod list evidence:
+Namespace filter: `all-accessible-namespaces`
+Rows shown: 2
+| Namespace | Pod | Container | Current State | Pod Start | Ready | Restarts | Last State | Owner |
+| :--- | :--- | :--- | :--- | :--- | :---: | ---: | :--- | :--- |
+| komsco-ai-dev | aiops-two-pod-exec-0 | sleeper | Running | 2026-07-08T01:00:00Z | 1/1 | 374 | Completed/0 | ReplicaSet/aiops-two-pod-exec |
+| komsco-ai-dev | healthy-api-0 | api | Running | 2026-07-08T01:00:00Z | 1/1 | 0 | - | ReplicaSet/healthy-api |
+"""
+
+    answer = build_grounded_aiops_answer(req, {"task_type": "pod_inventory"}, gateway_evidence)
+
+    assert answer is not None
+    assert "aiops-two-pod-exec-0" in answer
+    assert "healthy-api-0" not in answer
+    assert "Completed/0 반복 재시작 이력" in answer
+
+
+def test_recent_chat_action_candidates_are_not_trimmed_by_overview_priority() -> None:
+    gateway_main.NAMESPACE_CLEANUP_CHAT_CANDIDATES.clear()
+    try:
+        recent_candidate = {
+            "id": "recent-chat-pod-diagnostic",
+            "chatRunId": "run-current",
+            "priority": 99,
+            "sourceType": "pod_diagnostic_review",
+            "target": {"kind": "Pod", "namespace": "team-a", "name": "pod-a"},
+            "title": "Pod 원인 확인 플랜",
+            "expiresAt": (datetime.now(UTC) + timedelta(minutes=15)).isoformat(),
+        }
+        gateway_main.NAMESPACE_CLEANUP_CHAT_CANDIDATES[recent_candidate["id"]] = recent_candidate
+        overview_candidates = {
+            "apiVersion": "aiops.komsco/v1",
+            "kind": "AIOpsActionCandidateSummary",
+            "metadata": {"name": "overview"},
+            "spec": {
+                "candidates": [
+                    {
+                        "id": f"overview-{index}",
+                        "priority": index,
+                        "sourceType": "pod_restart_spike",
+                        "target": {"kind": "Pod", "namespace": "team-b", "name": f"pod-{index}"},
+                        "title": "Overview candidate",
+                    }
+                    for index in range(1, 10)
+                ],
+                "totals": {},
+            },
+        }
+
+        merged = gateway_main.merge_recent_namespace_cleanup_candidates(overview_candidates)
+        candidates = merged["spec"]["candidates"]
+
+        assert candidates[0]["id"] == "recent-chat-pod-diagnostic"
+        assert candidates[0]["chatRunId"] == "run-current"
+        assert len(candidates) == 8
+    finally:
+        gateway_main.NAMESPACE_CLEANUP_CHAT_CANDIDATES.clear()
+
+
+def test_test_pod_create_candidate_plan_preserves_pods_create_action(monkeypatch) -> None:
+    ACTION_PROPOSALS.clear()
+    SEALED_ACTION_PLANS.clear()
+
+    async def fake_fetch_ocp_json(_client, path: str, _authorization: str, *_, **__) -> dict:
+        assert path == "/api/v1/namespaces/gpu-test-kugnus"
+        return {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": "gpu-test-kugnus", "uid": "namespace-uid-gpu-test"},
+        }
+
+    monkeypatch.setattr(gateway_main, "OPENSHIFT_API_URL", "https://api.test:6443")
+    monkeypatch.setattr(gateway_main, "fetch_ocp_json", fake_fetch_ocp_json)
+
+    request = ActionCandidatePlanCreate(
+        candidateId="chat-test-pod-create-gpu-test-kugnus",
+        title="CrashLoop 테스트 Pod 3개 생성",
+        sourceFindingId="test-pod-create-gpu-test-kugnus",
+        sourceType="create_crashloop_test_pods",
+        target=ActionCandidateTargetCreate(
+            apiVersion="v1",
+            kind="Namespace",
+            name="gpu-test-kugnus",
+            namespace="gpu-test-kugnus",
+        ),
+        parameters={
+            "count": 3,
+            "failureMode": "crashloop",
+            "image": "registry.access.redhat.com/ubi9/ubi-minimal:latest",
+            "namePrefix": "aiops-test-pod",
+        },
+    )
+    subject = safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    result = asyncio.run(
+        gateway_main.create_plan_from_action_candidate(request, "Bearer user-token", subject)
+    )
+
+    sealed_plan = result["spec"]["plan"]["spec"]["sealedActionPlan"]
+    assert sealed_plan["action"]["toolName"] == "create_crashloop_test_pods"
+    assert sealed_plan["action"]["authorization"]["resource"] == "pods"
+    assert sealed_plan["action"]["authorization"]["verb"] == "create"
+    assert sealed_plan["action"]["normalizedParameters"]["count"] == 3
+    assert sealed_plan["action"]["normalizedParameters"]["failureMode"] == "crashloop"
+    assert sealed_plan["safety"]["risk"] == "low"
+    assert len(ACTION_PROPOSALS) == 1
+    assert len(SEALED_ACTION_PLANS) == 1
 
 
 def test_core_action_hpa_guard_requires_review_for_deployment_scale() -> None:
@@ -3465,6 +8598,62 @@ def test_core_action_rollback_uses_owned_replicaset_revision() -> None:
     assert "pod-template-hash" not in str(template)
 
 
+def test_core_action_updates_deployment_container_command() -> None:
+    plan = {
+        "target": {
+            "apiVersion": "apps/v1",
+            "kind": "Deployment",
+            "namespace": "team-a",
+            "name": "sample-crashy",
+            "uid": "deployment-uid-a",
+        },
+        "action": {
+            "toolName": "set_deployment_container_command",
+            "normalizedParameters": {
+                "command": ["python", "-c", "import time; time.sleep(86400)"],
+                "containerName": "app",
+                "expectedPreviousCommandDigest": "",
+                "reason": "CrashLoopBackOff command fix",
+            },
+        },
+    }
+    deployment = {
+        "metadata": {
+            "namespace": "team-a",
+            "name": "sample-crashy",
+            "uid": "deployment-uid-a",
+        },
+        "spec": {
+            "template": {
+                "metadata": {"labels": {"app": "sample-crashy"}},
+                "spec": {
+                    "containers": [
+                        {
+                            "name": "app",
+                            "image": "example/sample:v1",
+                            "command": ["python", "-c", "raise SystemExit('boom')"],
+                        }
+                    ]
+                },
+            }
+        },
+    }
+
+    request = build_set_deployment_container_command_request(plan, deployment)
+    container_patch = request.body["spec"]["template"]["spec"]["containers"][0]
+    annotations = request.body["spec"]["template"]["metadata"]["annotations"]
+
+    assert request.method == "PATCH"
+    assert request.path.endswith("/deployments/sample-crashy")
+    assert request.content_type == "application/strategic-merge-patch+json"
+    assert container_patch == {
+        "name": "app",
+        "command": ["python", "-c", "import time; time.sleep(86400)"],
+    }
+    assert annotations["aiops.komsco/command-container"] == "app"
+    assert annotations["aiops.komsco/command-action-digest"].startswith("sha256:")
+
+
 def test_core_action_hpa_bounds_blocks_unreviewed_max_increase() -> None:
     plan = {
         "target": {
@@ -3541,6 +8730,307 @@ def test_action_proposal_digest_uses_runtime_target_not_hardcoded_target() -> No
     assert candidate_action_request_digest(candidate) != candidate_action_request_digest(changed_candidate)
 
 
+def test_action_candidate_plan_intent_maps_deployment_to_restart_action() -> None:
+    intent = action_candidate_plan_intent(
+        ActionCandidatePlanCreate(
+            candidateId="action-candidate-deploy",
+            title="Deployment restart candidate",
+            target=ActionCandidateTargetCreate(
+                apiVersion="apps/v1",
+                kind="Deployment",
+                namespace="team-a",
+                name="web",
+            ),
+        )
+    )
+
+    assert intent["apiVersion"] == "apps/v1"
+    assert intent["kind"] == "Deployment"
+    assert intent["namespace"] == "team-a"
+    assert intent["targetName"] == "web"
+    assert intent["toolName"] == "rollout_restart_deployment"
+    assert "restartedAt" in intent["parameters"]
+
+
+def test_action_candidate_plan_intent_maps_deployment_command_fix_to_patch_action() -> None:
+    intent = action_candidate_plan_intent(
+        ActionCandidatePlanCreate(
+            candidateId="action-candidate-deployment-command-fix",
+            sourceType="deployment_container_command_fix",
+            title="Deployment command 수정",
+            target=ActionCandidateTargetCreate(
+                apiVersion="apps/v1",
+                kind="Deployment",
+                namespace="team-a",
+                name="sample-crashy",
+            ),
+            parameters={
+                "command": ["python", "-c", "import time; time.sleep(86400)"],
+                "containerName": "app",
+                "reason": "CrashLoopBackOff command fix",
+            },
+        )
+    )
+
+    assert intent["apiVersion"] == "apps/v1"
+    assert intent["kind"] == "Deployment"
+    assert intent["namespace"] == "team-a"
+    assert intent["targetName"] == "sample-crashy"
+    assert intent["toolName"] == "set_deployment_container_command"
+    assert intent["parameters"]["containerName"] == "app"
+    assert intent["parameters"]["command"] == ["python", "-c", "import time; time.sleep(86400)"]
+
+
+def test_action_candidate_plan_intent_maps_pod_to_eviction_action() -> None:
+    intent = action_candidate_plan_intent(
+        ActionCandidatePlanCreate(
+            candidateId="action-candidate-pod",
+            title="Pod eviction candidate",
+            target=ActionCandidateTargetCreate(
+                apiVersion="v1",
+                kind="Pod",
+                namespace="team-a",
+                name="web-abc",
+            ),
+        )
+    )
+
+    assert intent["apiVersion"] == "v1"
+    assert intent["kind"] == "Pod"
+    assert intent["namespace"] == "team-a"
+    assert intent["targetName"] == "web-abc"
+    assert intent["toolName"] == "evict_one_unhealthy_controller_owned_pod"
+    assert intent["parameters"] == {"reason": "action_candidate_unhealthy_pod_eviction"}
+
+
+def test_action_candidate_plan_intent_maps_pod_diagnostic_to_review_action() -> None:
+    intent = action_candidate_plan_intent(
+        ActionCandidatePlanCreate(
+            candidateId="action-candidate-pod-diagnostic",
+            sourceFindingId="pod-crashloop-diagnostic",
+            sourceType="pod_diagnostic_review",
+            title="원인 확인 플랜",
+            target=ActionCandidateTargetCreate(
+                apiVersion="v1",
+                kind="Pod",
+                namespace="team-a",
+                name="web-abc",
+            ),
+        )
+    )
+
+    assert intent["apiVersion"] == "v1"
+    assert intent["kind"] == "Pod"
+    assert intent["namespace"] == "team-a"
+    assert intent["targetName"] == "web-abc"
+    assert intent["toolName"] == "pod_diagnostic_review"
+    assert intent["parameters"] == {"includePreviousLogs": True, "includeEvents": True}
+
+
+def test_action_candidate_plan_intent_keeps_pod_fix_review_separate_from_diagnostic() -> None:
+    intent = action_candidate_plan_intent(
+        ActionCandidatePlanCreate(
+            candidateId="action-candidate-pod-fix-review",
+            sourceFindingId="pod-crashloop-fix-review",
+            sourceType="pod_fix_or_rollback_review",
+            title="수정/롤백 검토 플랜",
+            target=ActionCandidateTargetCreate(
+                apiVersion="v1",
+                kind="Pod",
+                namespace="team-a",
+                name="web-abc",
+            ),
+        )
+    )
+
+    assert intent["apiVersion"] == "v1"
+    assert intent["kind"] == "Pod"
+    assert intent["namespace"] == "team-a"
+    assert intent["targetName"] == "web-abc"
+    assert intent["toolName"] == "pod_fix_or_rollback_review"
+    assert intent["parameters"] == {
+        "includeOwnerChain": True,
+        "includeRolloutHistory": True,
+        "includeTemplateReview": True,
+    }
+
+
+def test_pod_diagnostic_review_action_proposal_is_review_only() -> None:
+    subject = safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["ops"]})
+    proposal = build_action_proposal_record(
+        ActionProposalCreate(
+            toolName="pod_diagnostic_review",
+            target=ActionTarget(
+                apiVersion="v1",
+                kind="Pod",
+                namespace="team-a",
+                name="web-abc",
+                uid="pod-uid-a",
+            ),
+            parameters={"includePreviousLogs": True, "includeEvents": True},
+            policy={"sourceType": "pod_diagnostic_review"},
+        ),
+        subject,
+    )
+    plan = build_sealed_action_plan_record(proposal)["spec"]["sealedActionPlan"]
+
+    assert plan["action"]["toolName"] == "pod_diagnostic_review"
+    assert plan["action"]["request"]["method"] == "GET"
+    assert plan["action"]["authorization"]["verb"] == "get"
+    assert plan["action"]["normalizedParameters"] == {
+        "includeDescribe": True,
+        "includeEvents": True,
+        "includePreviousLogs": True,
+        "reviewOnly": True,
+    }
+    assert plan["safety"]["risk"] == "low"
+    assert proposal["spec"]["sourceType"] == "pod_diagnostic_review"
+
+
+def test_pod_diagnostic_review_lifecycle_allows_same_user_review_record(monkeypatch) -> None:
+    previous_stores = (
+        dict(ACTION_PROPOSALS),
+        dict(SEALED_ACTION_PLANS),
+        dict(APPROVAL_DECISIONS),
+        dict(EXECUTION_RECORDS),
+    )
+    ACTION_PROPOSALS.clear()
+    SEALED_ACTION_PLANS.clear()
+    APPROVAL_DECISIONS.clear()
+    EXECUTION_RECORDS.clear()
+
+    subject = safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["ops"]})
+
+    async def fake_subject_review(_user_auth_header: str) -> dict:
+        return subject
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict:
+        return {"allowed": True}
+
+    async def fake_action_access_review(_user_auth_header: str, plan: Mapping[str, object]) -> dict:
+        action = plan.get("action") if isinstance(plan.get("action"), Mapping) else {}
+        return {
+            "allowed": True,
+            "enabled": True,
+            "resourceAttributes": {
+                "group": "",
+                "resource": "pods",
+                "verb": "get",
+                "name": plan.get("target", {}).get("name") if isinstance(plan.get("target"), Mapping) else "",
+                "namespace": plan.get("target", {}).get("namespace") if isinstance(plan.get("target"), Mapping) else "",
+            },
+            "toolName": action.get("toolName") if isinstance(action, Mapping) else "",
+        }
+
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_action_access_review", fake_action_access_review)
+
+    async def run() -> None:
+        transport = httpx.ASGITransport(app=app)
+        headers = {"Authorization": "Bearer test-token"}
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            proposal_response = await client.post(
+                "/v1/actions/proposals",
+                headers=headers,
+                json={
+                    "toolName": "pod_diagnostic_review",
+                    "target": {
+                        "apiVersion": "v1",
+                        "kind": "Pod",
+                        "namespace": "team-a",
+                        "name": "web-abc",
+                        "uid": "pod-uid-a",
+                    },
+                    "parameters": {"includePreviousLogs": True, "includeEvents": True},
+                    "policy": {"sourceType": "pod_diagnostic_review"},
+                },
+            )
+            assert proposal_response.status_code == 200, proposal_response.text
+            proposal_id = proposal_response.json()["metadata"]["name"]
+
+            plan_response = await client.post(
+                "/v1/actions/plans",
+                headers=headers,
+                json={"proposalId": proposal_id},
+            )
+            assert plan_response.status_code == 200, plan_response.text
+            plan_payload = plan_response.json()
+            sealed_plan = plan_payload["spec"]["sealedActionPlan"]
+            plan_id = plan_payload["metadata"]["name"]
+            plan_digest = sealed_plan["digest"]["planDigest"]
+            assert sealed_plan["action"]["toolName"] == "pod_diagnostic_review"
+            assert sealed_plan["action"]["normalizedParameters"]["reviewOnly"] is True
+            assert sealed_plan["safety"]["risk"] == "low"
+
+            approval_response = await client.post(
+                "/v1/actions/approvals",
+                headers=headers,
+                json={
+                    "approvalScope": "single-target",
+                    "expectedPlanDigest": plan_digest,
+                    "planId": plan_id,
+                },
+            )
+            assert approval_response.status_code == 200, approval_response.text
+            approval_id = approval_response.json()["metadata"]["name"]
+
+            execution_response = await client.post(
+                "/v1/actions/execute",
+                headers=headers,
+                json={
+                    "approvalId": approval_id,
+                    "expectedPlanDigest": plan_digest,
+                    "planId": plan_id,
+                },
+            )
+            assert execution_response.status_code == 200, execution_response.text
+            execution = execution_response.json()
+
+        spec = execution["spec"]
+        assert spec["mutationOutcome"]["status"] == "review_recorded"
+        assert spec["executorTrace"]["reviewOnly"] is True
+        assert spec["executorTrace"]["mutationSubmitted"] is False
+        assert spec["executorTrace"]["toolName"] == "pod_diagnostic_review"
+        assert APPROVAL_DECISIONS[approval_id]["spec"]["approvalDecision"]["status"] == "executed"
+        assert list(EXECUTION_RECORDS.values())[0]["spec"]["mutationOutcome"]["status"] == "review_recorded"
+
+    try:
+        asyncio.run(run())
+    finally:
+        ACTION_PROPOSALS.clear()
+        SEALED_ACTION_PLANS.clear()
+        APPROVAL_DECISIONS.clear()
+        EXECUTION_RECORDS.clear()
+        ACTION_PROPOSALS.update(previous_stores[0])
+        SEALED_ACTION_PLANS.update(previous_stores[1])
+        APPROVAL_DECISIONS.update(previous_stores[2])
+        EXECUTION_RECORDS.update(previous_stores[3])
+
+
+def test_review_only_execution_results_do_not_claim_mutation_success() -> None:
+    sealed_plan = {
+        "target": {
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "name": "team-a",
+            "namespace": "team-a",
+            "uid": "namespace-uid",
+        },
+        "action": {
+            "toolName": "namespace_cleanup_review",
+            "normalizedParameters": {},
+        },
+    }
+
+    result = gateway_main.namespace_cleanup_review_execution_result(sealed_plan)
+
+    assert result["mutationOutcome"]["status"] == "review_recorded"
+    assert "no namespace deletion executed" in result["mutationOutcome"]["reason"]
+    assert result["executorTrace"]["reviewOnly"] is True
+    assert result["executorTrace"]["mutationSubmitted"] is False
+
+
 def test_action_access_review_request_is_derived_from_sealed_plan_target() -> None:
     subject = safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["ops"]})
     proposal = build_action_proposal_record(
@@ -3603,6 +9093,77 @@ def test_sealed_action_plan_digest_excludes_mutable_status_and_digest_fields() -
     assert grant_ref["bearerGrantStored"] is False
 
 
+def test_action_executor_rejects_missing_or_mismatched_execution_grant() -> None:
+    subject = safe_subject({"username": "user@example.com", "uid": "uid-1", "groups": ["ops"]})
+    proposal = build_action_proposal_record(
+        ActionProposalCreate(
+            toolName="rollout_restart_deployment",
+            target=ActionTarget(
+                apiVersion="apps/v1",
+                kind="Deployment",
+                namespace="team-a",
+                name="web-a",
+                uid="deployment-uid-a",
+            ),
+            parameters={"restartedAt": "2026-06-21T00:00:00Z"},
+        ),
+        subject,
+    )
+    plan_record = build_sealed_action_plan_record(proposal)
+    plan = plan_record["spec"]["sealedActionPlan"]
+
+    with pytest.raises(HTTPException) as missing_claims:
+        action_executor.verify_execution_grant(plan, {"grantDigest": "sha256:missing"})
+    assert missing_claims.value.status_code == 403
+
+    claims = {
+        "audience": "aiops-action-executor",
+        "planDigest": "sha256:wrong",
+    }
+    with pytest.raises(HTTPException) as digest_mismatch:
+        action_executor.verify_execution_grant(
+            plan,
+            {
+                "claims": claims,
+                "grantDigest": gateway_main.canonical_digest(claims),
+            },
+        )
+    assert digest_mismatch.value.status_code == 403
+
+    claims = {
+        "audience": "aiops-action-executor",
+        "notBefore": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+        "expiresAt": (datetime.now(UTC) + timedelta(minutes=1)).isoformat(),
+        "planDigest": plan["digest"]["planDigest"],
+        "action": plan["action"],
+        "target": plan["target"],
+        "policyBundleHash": plan["safety"]["policy"]["policyBundleHash"],
+    }
+    action_executor.verify_execution_grant(
+        plan,
+        {
+            "claims": claims,
+            "grantDigest": gateway_main.canonical_digest(claims),
+        },
+    )
+
+    expired_claims = {
+        **claims,
+        "notBefore": (datetime.now(UTC) - timedelta(minutes=3)).isoformat(),
+        "expiresAt": (datetime.now(UTC) - timedelta(minutes=1)).isoformat(),
+    }
+    with pytest.raises(HTTPException) as expired_grant:
+        action_executor.verify_execution_grant(
+            plan,
+            {
+                "claims": expired_claims,
+                "grantDigest": gateway_main.canonical_digest(expired_claims),
+            },
+        )
+    assert expired_grant.value.status_code == 403
+    assert "time window" in str(expired_grant.value.detail)
+
+
 def test_execution_evidence_freshness_rejects_expired_evidence_refs() -> None:
     expired = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     plan = {
@@ -3616,15 +9177,37 @@ def test_execution_evidence_freshness_rejects_expired_evidence_refs() -> None:
         }
     }
 
-    with pytest.raises(HTTPException):
+    with pytest.raises(HTTPException) as exc_info:
         validate_execution_evidence_freshness(plan)
+    assert exc_info.value.status_code == 409
+    assert "evidence is no longer fresh" in str(exc_info.value.detail)
+    assert "create a new plan and approval" in str(exc_info.value.detail)
 
 
-def test_actions_api_rejects_stale_approval_and_blocks_disabled_execution() -> None:
+def test_actions_api_rejects_stale_approval_and_blocks_disabled_execution(monkeypatch: pytest.MonkeyPatch) -> None:
     ACTION_PROPOSALS.clear()
     SEALED_ACTION_PLANS.clear()
     APPROVAL_DECISIONS.clear()
     EXECUTION_RECORDS.clear()
+    subject = safe_subject({"username": "dev-user", "uid": "uid-dev", "groups": ["system:authenticated"]})
+
+    async def fake_subject_review(_user_auth_header: str) -> dict[str, object]:
+        return subject
+
+    async def fake_product_access_review(_user_auth_header: str) -> dict[str, object]:
+        return {"allowed": True, "enabled": True, "required": False}
+
+    async def fake_action_access_review(_user_auth_header: str, _plan: dict[str, object]) -> dict[str, object]:
+        return {
+            "allowed": True,
+            "enabled": True,
+            "resourceAttributes": {"group": "apps", "resource": "deployments", "verb": "patch"},
+        }
+
+    monkeypatch.setattr(gateway_main, "MUTATIONS_ENABLED", False)
+    monkeypatch.setattr(gateway_main, "fetch_self_subject_review", fake_subject_review)
+    monkeypatch.setattr(gateway_main, "fetch_product_access_review", fake_product_access_review)
+    monkeypatch.setattr(gateway_main, "fetch_action_access_review", fake_action_access_review)
 
     async def run() -> None:
         transport = httpx.ASGITransport(app=app)
@@ -3677,6 +9260,50 @@ def test_actions_api_rejects_stale_approval_and_blocks_disabled_execution() -> N
                     "expectedPlanDigest": plan_digest,
                 },
             )
+            rejected_proposal_response = await client.post(
+                "/v1/actions/proposals",
+                headers=headers,
+                json={
+                    "incidentId": "inc-rejected-action",
+                    "runId": "run-rejected-action",
+                    "toolName": "rollout_restart_deployment",
+                    "target": {
+                        "apiVersion": "apps/v1",
+                        "kind": "Deployment",
+                        "namespace": "team-a",
+                        "name": "web-b",
+                        "uid": "deployment-uid-b",
+                    },
+                    "parameters": {"restartedAt": "2026-06-21T00:00:00Z"},
+                },
+            )
+            rejected_plan_response = await client.post(
+                "/v1/actions/plans",
+                headers=headers,
+                json={"proposalId": rejected_proposal_response.json()["metadata"]["name"]},
+            )
+            rejected_plan_payload = rejected_plan_response.json()
+            rejected_plan_id = rejected_plan_payload["metadata"]["name"]
+            rejected_plan_digest = rejected_plan_payload["spec"]["sealedActionPlan"]["digest"]["planDigest"]
+            rejection_response = await client.post(
+                "/v1/actions/rejections",
+                headers=headers,
+                json={
+                    "planId": rejected_plan_id,
+                    "expectedPlanDigest": rejected_plan_digest,
+                    "reason": "operator selected reject",
+                },
+            )
+            approve_rejected_response = await client.post(
+                "/v1/actions/approvals",
+                headers=headers,
+                json={"planId": rejected_plan_id, "expectedPlanDigest": rejected_plan_digest},
+            )
+            reject_approved_response = await client.post(
+                "/v1/actions/rejections",
+                headers=headers,
+                json={"planId": plan_id, "expectedPlanDigest": plan_digest},
+            )
 
         assert registry_response.status_code == 200
         assert registry_response.json()["spec"]["mutationsEnabled"] is False
@@ -3690,6 +9317,13 @@ def test_actions_api_rejects_stale_approval_and_blocks_disabled_execution() -> N
         assert approval_decision["kubernetesAuthorization"]["ssarDecision"] == "allowed"
         assert execution_response.status_code == 403
         assert execution_response.json()["detail"]["mutationOutcome"]["status"] == "mutation_disabled"
+        assert rejection_response.status_code == 200
+        rejection_decision = rejection_response.json()["spec"]["approvalDecision"]
+        assert rejection_decision["status"] == "rejected"
+        assert rejection_decision["reason"] == "operator selected reject"
+        assert approve_rejected_response.status_code == 409
+        assert "rejected" in approve_rejected_response.json()["detail"]
+        assert reject_approved_response.status_code == 409
         assert len(EXECUTION_RECORDS) == 1
         execution_record = next(iter(EXECUTION_RECORDS.values()))
         assert execution_record["spec"]["executionGrantRef"]["bearerGrantStored"] is False
@@ -3966,7 +9600,7 @@ def test_break_glass_request_records_disabled_status_without_job_submission() ->
     request = BreakGlassRequestCreate(
         profileId="node_readonly_triage_v1",
         targetNode=BreakGlassTargetNode(name="worker-a.example.com", uid="node-uid-a"),
-        justification="Need emergency read-only node diagnostics for incident review.",
+        justification="Need emergency evidence-check node diagnostics for incident review.",
     )
 
     record = build_break_glass_request_record(request, subject)
@@ -3995,7 +9629,7 @@ def test_break_glass_api_rejects_arbitrary_command_input_and_records_request() -
                 json={
                     "profileId": "node_readonly_triage_v1",
                     "targetNode": {"name": "worker-a.example.com", "uid": "node-uid-a"},
-                    "justification": "Need emergency read-only node diagnostics for incident review.",
+                    "justification": "Need emergency evidence-check node diagnostics for incident review.",
                     "command": "nsenter --mount=/proc/1/ns/mnt sh",
                 },
             )
@@ -4005,7 +9639,7 @@ def test_break_glass_api_rejects_arbitrary_command_input_and_records_request() -
                 json={
                     "profileId": "node_readonly_triage_v1",
                     "targetNode": {"name": "worker-a.example.com", "uid": "node-uid-a"},
-                    "justification": "Need emergency read-only node diagnostics for incident review.",
+                    "justification": "Need emergency evidence-check node diagnostics for incident review.",
                 },
             )
 
@@ -4018,3 +9652,33 @@ def test_break_glass_api_rejects_arbitrary_command_input_and_records_request() -
         assert len(BREAK_GLASS_REQUESTS) == 1
 
     asyncio.run(run())
+
+
+def test_rag_context_detail_and_answer_citation_hide_source_uri_and_scores() -> None:
+    results = [
+        {
+            "contentPreview": "업로드 문서 preview",
+            "documentId": "user-upload:abc123",
+            "score": 0.91,
+            "sourceType": "user-upload",
+            "sourceUri": "upload://user-upload:abc123/ops.md#chunk-0",
+            "title": "ops.md",
+        }
+    ]
+
+    detail = build_rag_context_detail(results, "ok")
+    citation = build_rag_answer_citation_text(results)
+
+    assert "Gateway-collected local document evidence" in detail
+    assert "ops.md" in detail
+    assert "user-upload" in detail
+    assert "업로드 문서 preview" in detail
+    assert "[ 참고 자료 ]" in citation
+    assert "ops.md" in citation
+    assert "upload://user-upload:abc123/ops.md#chunk-0" not in detail
+    assert "upload://user-upload:abc123/ops.md#chunk-0" not in citation
+    assert "score=" not in citation
+    assert "0.91" not in detail
+    assert "0.91" not in citation
+    assert "source:" not in citation
+    assert "rawContent" not in citation

@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -13,15 +14,17 @@ BUNDLE_DIR = GENERATED_DIR / "bundle"
 CATALOG_DIR = GENERATED_DIR / "catalog"
 INSTALL_DIR = GENERATED_DIR / "install"
 
-PACKAGE_NAME = os.getenv("KOMSCO_AIOPS_PACKAGE_NAME", "komsco-aiops")
-OPERATOR_NAME = os.getenv("KOMSCO_AIOPS_OPERATOR_NAME", "komsco-aiops-operator")
-CATALOG_NAME = os.getenv("KOMSCO_AIOPS_OLM_CATALOG_NAME", "komsco-aiops-catalog")
+PACKAGE_NAME = os.getenv("KOMSCO_AIOPS_PACKAGE_NAME", "cywell-aiops")
+OPERATOR_NAME = os.getenv("KOMSCO_AIOPS_OPERATOR_NAME", "cywell-aiops-operator")
+INSTALLATION_NAME = os.getenv("KOMSCO_AIOPS_INSTALLATION_NAME", "cywell-aiops")
+CATALOG_NAME = os.getenv("KOMSCO_AIOPS_OLM_CATALOG_NAME", "cywell-aiops-catalog")
 CATALOG_NAMESPACE = os.getenv("KOMSCO_AIOPS_OLM_CATALOG_NAMESPACE", "openshift-marketplace")
 CHANNEL = os.getenv("KOMSCO_AIOPS_CHANNEL", "stable")
-VERSION = os.getenv("KOMSCO_AIOPS_OPERATOR_VERSION", "0.1.2")
+VERSION = os.getenv("KOMSCO_AIOPS_OPERATOR_VERSION", "0.1.10")
 CSV_NAME = f"{OPERATOR_NAME}.v{VERSION}"
 SKIPS_CSV = os.getenv("KOMSCO_AIOPS_SKIPS_CSV", "")
-INSTALL_NAMESPACE = os.getenv("KOMSCO_AIOPS_OPERATOR_NAMESPACE", "komsco-ai")
+VERSION_SCOPE = os.getenv("KOMSCO_AIOPS_VERSION_SCOPE", f"Ver.{VERSION}")
+INSTALL_NAMESPACE = os.getenv("KOMSCO_AIOPS_OPERATOR_NAMESPACE", "cywell-aiops")
 TARGET_NAMESPACE = os.getenv("KOMSCO_AIOPS_NAMESPACE", INSTALL_NAMESPACE)
 PLUGIN_IMAGE = os.getenv(
     "KOMSCO_AIOPS_PLUGIN_IMAGE",
@@ -32,19 +35,29 @@ GATEWAY_IMAGE = os.getenv(
     f"image-registry.openshift-image-registry.svc:5000/{TARGET_NAMESPACE}/komsco-ai-gateway:{VERSION}",
 )
 OPERATOR_IMAGE = os.getenv("KOMSCO_AIOPS_OPERATOR_IMAGE", GATEWAY_IMAGE)
-DISPLAY_NAME = os.getenv("KOMSCO_AIOPS_DISPLAY_NAME", "KOMSCO AIOps")
+DISPLAY_NAME = os.getenv("KOMSCO_AIOPS_DISPLAY_NAME", "AIOps")
+CONSOLE_PLUGIN_NAME = os.getenv("KOMSCO_AIOPS_CONSOLE_PLUGIN_NAME", "cywell-aiops-console-plugin")
+CONSOLE_PLUGIN_DISPLAY_NAME = os.getenv("KOMSCO_AIOPS_CONSOLE_PLUGIN_DISPLAY_NAME", DISPLAY_NAME)
+DISABLED_CONSOLE_PLUGIN_NAMES = [
+    item.strip()
+    for item in os.getenv(
+        "KOMSCO_AIOPS_DISABLED_CONSOLE_PLUGIN_NAMES",
+        "komsco-ai-console-plugin,lightspeed-console-plugin",
+    ).split(",")
+    if item.strip()
+]
 PROVIDER_NAME = os.getenv("KOMSCO_AIOPS_PROVIDER_NAME", "Cywell")
 CATALOG_DISPLAY_NAME = os.getenv("KOMSCO_AIOPS_CATALOG_DISPLAY_NAME", f"{DISPLAY_NAME} Catalog")
 CATALOG_PUBLISHER = os.getenv("KOMSCO_AIOPS_CATALOG_PUBLISHER", PROVIDER_NAME)
 MAINTAINER_NAME = os.getenv("KOMSCO_AIOPS_MAINTAINER_NAME", f"{PROVIDER_NAME} Platform Team")
-REPOSITORY_URL = os.getenv("KOMSCO_AIOPS_REPOSITORY_URL", "https://github.com/komsco/ocp-aiops")
+REPOSITORY_URL = os.getenv("KOMSCO_AIOPS_REPOSITORY_URL", "").strip()
 DESCRIPTION = os.getenv(
     "KOMSCO_AIOPS_DESCRIPTION",
     f"{DISPLAY_NAME} provides an OpenShift console assistant, audit trail, policy views, action execution, and host diagnostics integration.",
 )
 SHORT_DESCRIPTION = os.getenv(
     "KOMSCO_AIOPS_SHORT_DESCRIPTION",
-    f"{DISPLAY_NAME} (komsco-aiops) installs the OpenShift console assistant, gateway, action executor, and host diagnostics runtime.",
+    f"{DISPLAY_NAME} installs the OpenShift console assistant, gateway, action executor, and host diagnostics runtime.",
 )
 CATEGORIES = os.getenv("KOMSCO_AIOPS_CATEGORIES", "OpenShift Optional, Monitoring")
 KEYWORDS = [
@@ -55,6 +68,36 @@ KEYWORDS = [
     ).split(",")
     if item.strip()
 ]
+DEFAULT_ICON_FILE = ROOT / "komsco-ai-console-plugin" / "src" / "assets" / "aiops_icon.png"
+READINESS_CONDITION_TYPES = [
+    "TargetNamespaceReady",
+    "GatewayServiceReady",
+    "GatewayReady",
+    "ConsolePluginDeploymentReady",
+    "ConsolePluginConfigured",
+    "ServiceCABundleReady",
+    "RBACReady",
+    "ActionExecutorReady",
+    "HostDiagnosticsReady",
+    "SafetyModeReady",
+]
+
+OLM_SAFE_SEMVER_RE = re.compile(
+    r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$"
+)
+
+
+def validate_operator_version(version: str) -> None:
+    if OLM_SAFE_SEMVER_RE.fullmatch(version):
+        return
+    raise SystemExit(
+        "KOMSCO_AIOPS_OPERATOR_VERSION must be an OLM-safe SemVer value such as "
+        "0.1.8 or 0.1.8-1. Do not use four-part document versions like 0.1.8.1 "
+        "as a ClusterServiceVersion version."
+    )
+
+
+validate_operator_version(VERSION)
 
 
 def default_skips_csv() -> list[str]:
@@ -81,8 +124,93 @@ def default_icon_base64() -> str:
     return base64.b64encode(svg.encode("utf-8")).decode("ascii")
 
 
-ICON_BASE64 = os.getenv("KOMSCO_AIOPS_ICON_BASE64", default_icon_base64())
-ICON_MEDIA_TYPE = os.getenv("KOMSCO_AIOPS_ICON_MEDIA_TYPE", "image/svg+xml")
+def infer_icon_media_type(path: Path) -> str:
+    suffix = path.suffix.lower()
+    if suffix == ".png":
+        return "image/png"
+    if suffix in {".jpg", ".jpeg"}:
+        return "image/jpeg"
+    if suffix == ".svg":
+        return "image/svg+xml"
+    return "application/octet-stream"
+
+
+def load_icon_file(path: Path) -> tuple[str, str]:
+    resolved_path = path if path.is_absolute() else ROOT / path
+    if not resolved_path.exists():
+        raise FileNotFoundError(f"OLM icon file does not exist: {resolved_path}")
+    return (
+        base64.b64encode(resolved_path.read_bytes()).decode("ascii"),
+        os.getenv("KOMSCO_AIOPS_ICON_MEDIA_TYPE", infer_icon_media_type(resolved_path)),
+    )
+
+
+def resolve_icon() -> tuple[str, str]:
+    configured_base64 = os.getenv("KOMSCO_AIOPS_ICON_BASE64")
+    if configured_base64:
+        return configured_base64, os.getenv("KOMSCO_AIOPS_ICON_MEDIA_TYPE", "image/svg+xml")
+
+    configured_file = os.getenv("KOMSCO_AIOPS_ICON_FILE")
+    if configured_file:
+        return load_icon_file(Path(configured_file))
+
+    if DEFAULT_ICON_FILE.exists():
+        return load_icon_file(DEFAULT_ICON_FILE)
+
+    return default_icon_base64(), os.getenv("KOMSCO_AIOPS_ICON_MEDIA_TYPE", "image/svg+xml")
+
+
+ICON_BASE64, ICON_MEDIA_TYPE = resolve_icon()
+
+
+def first_env_value(*names: str, default: str = "") -> str:
+    for name in names:
+        value = os.getenv(name)
+        if value is not None and value.strip() != "":
+            return value.strip()
+    return default
+
+
+def first_int_env(*names: str, default: int) -> int:
+    value = first_env_value(*names)
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+RAG_EMBEDDING_PROVIDER = first_env_value(
+    "KOMSCO_AI_DEFAULT_EMBEDDING_PROVIDER",
+    "KOMSCO_AI_EMBEDDING_PROVIDER",
+)
+RAG_EMBEDDING_API_STYLE = first_env_value(
+    "KOMSCO_AI_DEFAULT_EMBEDDING_API_STYLE",
+    "KOMSCO_AI_EMBEDDING_API_STYLE",
+)
+RAG_EMBEDDING_BASE_URL = first_env_value(
+    "KOMSCO_AI_DEFAULT_EMBEDDING_BASE_URL",
+    "KOMSCO_AI_EMBEDDING_BASE_URL",
+)
+RAG_EMBEDDING_MODEL = first_env_value(
+    "KOMSCO_AI_DEFAULT_EMBEDDING_MODEL",
+    "KOMSCO_AI_EMBEDDING_MODEL",
+    "KOMSCO_AI_DEFAULT_RAG_EMBEDDING_MODEL",
+    default="hashing-local-dev",
+)
+RAG_EMBEDDING_TIMEOUT_SECONDS = first_int_env(
+    "KOMSCO_AI_DEFAULT_EMBEDDING_TIMEOUT_SECONDS",
+    "KOMSCO_AI_EMBEDDING_TIMEOUT_SECONDS",
+    "KOMSCO_AI_DEFAULT_RAG_EMBEDDING_TIMEOUT_SECONDS",
+    default=10,
+)
+RAG_VECTOR_DIMENSIONS = first_int_env(
+    "KOMSCO_AI_DEFAULT_EMBEDDING_DIMENSIONS",
+    "KOMSCO_AI_EMBEDDING_DIMENSIONS",
+    "KOMSCO_AI_DEFAULT_RAG_VECTOR_DIMENSIONS",
+    default=64,
+)
 
 
 def write_json(path: Path, payload: dict[str, Any]) -> None:
@@ -121,17 +249,54 @@ def crd() -> dict[str, Any]:
                                 "spec": {
                                     "type": "object",
                                     "properties": {
-                                        "name": {"type": "string", "default": "komsco-aiops"},
+                                        "name": {"type": "string", "default": INSTALLATION_NAME},
                                         "targetNamespace": {"type": "string"},
                                         "createNamespace": {"type": "boolean", "default": True},
                                         "mode": {
                                             "type": "string",
-                                            "enum": ["read-only", "execute", "unrestricted"],
+                                            "enum": ["execute", "unrestricted"],
                                             "default": "execute",
                                         },
                                         "pluginReplicas": {"type": "integer", "minimum": 1, "default": 2},
                                         "gatewayReplicas": {"type": "integer", "minimum": 1, "default": 1},
                                         "enableConsolePlugin": {"type": "boolean", "default": True},
+                                        "consolePluginName": {
+                                            "type": "string",
+                                            "default": CONSOLE_PLUGIN_NAME,
+                                        },
+                                        "consolePluginDisplayName": {
+                                            "type": "string",
+                                            "default": CONSOLE_PLUGIN_DISPLAY_NAME,
+                                        },
+                                        "consoleApplicationMenuEnabled": {
+                                            "type": "boolean",
+                                            "default": True,
+                                        },
+                                        "consoleApplicationMenuName": {
+                                            "type": "string",
+                                            "default": "komsco-aiops-application-menu",
+                                        },
+                                        "consoleApplicationMenuSection": {
+                                            "type": "string",
+                                            "default": "Cywell",
+                                        },
+                                        "consoleApplicationMenuText": {
+                                            "type": "string",
+                                            "default": "AIOps for OCP",
+                                        },
+                                        "consoleApplicationMenuHref": {
+                                            "type": "string",
+                                            "default": "https://aiops.cywell.co.kr",
+                                        },
+                                        "consoleApplicationMenuImageURL": {
+                                            "type": "string",
+                                            "default": "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%2064%2064%22%3E%3Crect%20width%3D%2264%22%20height%3D%2264%22%20rx%3D%2214%22%20fill%3D%22%2306131f%22%2F%3E%3Crect%20x%3D%2212%22%20y%3D%2212%22%20width%3D%2240%22%20height%3D%2240%22%20rx%3D%2212%22%20fill%3D%22%23081827%22%20stroke%3D%22%23334155%22%20stroke-width%3D%222%22%2F%3E%3Cpath%20d%3D%22M32%2015%2049%2032%2032%2049%2015%2032%2032%2015Z%22%20fill%3D%22none%22%20stroke%3D%22%2338d6c1%22%20stroke-width%3D%224%22%20stroke-linejoin%3D%22round%22%2F%3E%3Cpath%20d%3D%22M23%2039%2031%2022h3l8%2017h-5l-1.3-3h-6.5l-1.2%203h-5Zm7.7-7h3.7L32.5%2027%2030.7%2032Z%22%20fill%3D%22%23e5faff%22%2F%3E%3Ccircle%20cx%3D%2232%22%20cy%3D%2232%22%20r%3D%2212%22%20fill%3D%22none%22%20stroke%3D%22%2338d6c1%22%20stroke-opacity%3D%22.18%22%20stroke-width%3D%224%22%2F%3E%3C%2Fsvg%3E",
+                                        },
+                                        "disabledConsolePluginNames": {
+                                            "type": "array",
+                                            "items": {"type": "string"},
+                                            "default": DISABLED_CONSOLE_PLUGIN_NAMES,
+                                        },
                                         "images": {
                                             "type": "object",
                                             "properties": {
@@ -148,6 +313,19 @@ def crd() -> dict[str, Any]:
                                                 "unrestrictedCommands": {"type": "boolean", "default": True},
                                             },
                                         },
+                                        "rag": {
+                                            "type": "object",
+                                            "properties": {
+                                                "backendUrlSecret": {"type": "string"},
+                                                "backendUrlKey": {"type": "string", "default": "url"},
+                                                "embeddingProvider": {"type": "string"},
+                                                "embeddingApiStyle": {"type": "string"},
+                                                "embeddingBaseUrl": {"type": "string"},
+                                                "embeddingModel": {"type": "string"},
+                                                "embeddingTimeoutSeconds": {"type": "integer", "minimum": 1},
+                                                "vectorDimensions": {"type": "integer", "minimum": 1},
+                                            },
+                                        },
                                     },
                                 },
                                 "status": {
@@ -157,6 +335,36 @@ def crd() -> dict[str, Any]:
                                         "phase": {"type": "string"},
                                         "message": {"type": "string"},
                                         "lastTransitionTime": {"type": "string"},
+                                        "versionScope": {"type": "string"},
+                                        "conditions": {
+                                            "type": "array",
+                                            "items": {
+                                                "type": "object",
+                                                "required": ["type", "status"],
+                                                "properties": {
+                                                    "type": {"type": "string"},
+                                                    "status": {
+                                                        "type": "string",
+                                                        "enum": ["True", "False", "Unknown"],
+                                                    },
+                                                    "reason": {"type": "string"},
+                                                    "message": {"type": "string"},
+                                                    "lastTransitionTime": {"type": "string"},
+                                                    "observedGeneration": {"type": "integer"},
+                                                },
+                                            },
+                                        },
+                                        "components": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "object",
+                                                "properties": {
+                                                    "ready": {"type": "boolean"},
+                                                    "reason": {"type": "string"},
+                                                    "message": {"type": "string"},
+                                                },
+                                            },
+                                        },
                                     },
                                 },
                             },
@@ -186,7 +394,7 @@ def operator_rules() -> list[dict[str, Any]]:
         {"apiGroups": ["policy"], "resources": ["poddisruptionbudgets"], "verbs": ["get", "list", "watch"]},
         {"apiGroups": ["rbac.authorization.k8s.io"], "resources": ["roles", "rolebindings", "clusterroles", "clusterrolebindings"], "verbs": ["create", "get", "list", "patch", "update", "watch"]},
         {"apiGroups": ["security.openshift.io"], "resources": ["securitycontextconstraints"], "resourceNames": ["hostmount-anyuid-v2"], "verbs": ["use"]},
-        {"apiGroups": ["console.openshift.io"], "resources": ["consoleplugins"], "verbs": ["create", "get", "list", "patch", "update", "watch"]},
+        {"apiGroups": ["console.openshift.io"], "resources": ["consolelinks", "consoleplugins"], "verbs": ["create", "get", "list", "patch", "update", "watch"]},
         {"apiGroups": ["operator.openshift.io"], "resources": ["consoles"], "verbs": ["get", "patch", "update"]},
     ]
 
@@ -194,19 +402,24 @@ def operator_rules() -> list[dict[str, Any]]:
 def csv() -> dict[str, Any]:
     labels = {"app.kubernetes.io/name": OPERATOR_NAME, "app.kubernetes.io/part-of": PACKAGE_NAME}
     skips = default_skips_csv()
+    annotations = {
+        "alm-examples": json.dumps([aiops_installation()], ensure_ascii=False),
+        "aiops.komsco.io/version-scope": VERSION_SCOPE,
+        "aiops.komsco.io/readiness-conditions": ",".join(READINESS_CONDITION_TYPES),
+        "capabilities": "Full Lifecycle",
+        "categories": CATEGORIES,
+        "containerImage": OPERATOR_IMAGE,
+        "description": SHORT_DESCRIPTION,
+    }
+    if REPOSITORY_URL:
+        annotations["repository"] = REPOSITORY_URL
+
     return {
         "apiVersion": "operators.coreos.com/v1alpha1",
         "kind": "ClusterServiceVersion",
         "metadata": {
             "name": CSV_NAME,
-            "annotations": {
-                "alm-examples": json.dumps([aiops_installation()], ensure_ascii=False),
-                "capabilities": "Full Lifecycle",
-                "categories": CATEGORIES,
-                "containerImage": OPERATOR_IMAGE,
-                "description": SHORT_DESCRIPTION,
-                "repository": REPOSITORY_URL,
-            },
+            "annotations": annotations,
         },
         "spec": {
             "displayName": DISPLAY_NAME,
@@ -217,7 +430,7 @@ def csv() -> dict[str, Any]:
             "provider": {"name": PROVIDER_NAME},
             "keywords": KEYWORDS,
             "maintainers": [{"name": MAINTAINER_NAME}],
-            "links": [{"name": DISPLAY_NAME, "url": REPOSITORY_URL}],
+            **({"links": [{"name": DISPLAY_NAME, "url": REPOSITORY_URL}]} if REPOSITORY_URL else {}),
             "icon": [{"base64data": ICON_BASE64, "mediatype": ICON_MEDIA_TYPE}],
             "installModes": [
                 {"type": "OwnNamespace", "supported": True},
@@ -270,15 +483,45 @@ def csv() -> dict[str, Any]:
                                                     {"name": "KOMSCO_AI_DEFAULT_TARGET_NAMESPACE", "value": TARGET_NAMESPACE},
                                                     {"name": "KOMSCO_AI_DEFAULT_PLUGIN_IMAGE", "value": PLUGIN_IMAGE},
                                                     {"name": "KOMSCO_AI_DEFAULT_GATEWAY_IMAGE", "value": GATEWAY_IMAGE},
+                                                    {"name": "KOMSCO_AI_DEFAULT_CONSOLE_PLUGIN_NAME", "value": CONSOLE_PLUGIN_NAME},
+                                                    {
+                                                        "name": "KOMSCO_AI_DEFAULT_CONSOLE_PLUGIN_DISPLAY_NAME",
+                                                        "value": CONSOLE_PLUGIN_DISPLAY_NAME,
+                                                    },
+                                                    {
+                                                        "name": "KOMSCO_AI_DEFAULT_DISABLED_CONSOLE_PLUGIN_NAMES",
+                                                        "value": ",".join(DISABLED_CONSOLE_PLUGIN_NAMES),
+                                                    },
                                                     {
                                                         "name": "KOMSCO_AI_OPERATOR_BOOTSTRAP_INSTALLATION",
                                                         "value": os.getenv("KOMSCO_AIOPS_BOOTSTRAP_INSTALLATION", "true"),
+                                                    },
+                                                    {
+                                                        "name": "KOMSCO_AI_DEFAULT_INSTALLATION_NAME",
+                                                        "value": INSTALLATION_NAME,
                                                     },
                                                     {"name": "KOMSCO_AI_DEFAULT_MODE", "value": os.getenv("KOMSCO_AIOPS_MODE", "execute")},
                                                     {"name": "KOMSCO_AI_DEFAULT_ENABLE_MUTATIONS", "value": os.getenv("KOMSCO_AIOPS_ENABLE_MUTATIONS", "true")},
                                                     {
                                                         "name": "KOMSCO_AI_DEFAULT_ENABLE_UNRESTRICTED_COMMANDS",
                                                         "value": os.getenv("KOMSCO_AIOPS_ENABLE_UNRESTRICTED_COMMANDS", "true"),
+                                                    },
+                                                    {"name": "KOMSCO_AI_DEFAULT_EMBEDDING_PROVIDER", "value": RAG_EMBEDDING_PROVIDER},
+                                                    {"name": "KOMSCO_AI_DEFAULT_EMBEDDING_API_STYLE", "value": RAG_EMBEDDING_API_STYLE},
+                                                    {"name": "KOMSCO_AI_DEFAULT_EMBEDDING_BASE_URL", "value": RAG_EMBEDDING_BASE_URL},
+                                                    {"name": "KOMSCO_AI_DEFAULT_EMBEDDING_MODEL", "value": RAG_EMBEDDING_MODEL},
+                                                    {
+                                                        "name": "KOMSCO_AI_DEFAULT_EMBEDDING_TIMEOUT_SECONDS",
+                                                        "value": str(RAG_EMBEDDING_TIMEOUT_SECONDS),
+                                                    },
+                                                    {
+                                                        "name": "KOMSCO_AI_DEFAULT_EMBEDDING_DIMENSIONS",
+                                                        "value": str(RAG_VECTOR_DIMENSIONS),
+                                                    },
+                                                    {"name": "KOMSCO_AI_OPERATOR_VERSION_SCOPE", "value": VERSION_SCOPE},
+                                                    {
+                                                        "name": "KOMSCO_AI_OPERATOR_READINESS_CONDITIONS",
+                                                        "value": ",".join(READINESS_CONDITION_TYPES),
                                                     },
                                                     {"name": "KOMSCO_AI_OPERATOR_RECONCILE_SECONDS", "value": "30"},
                                                 ],
@@ -348,7 +591,7 @@ def operator_group() -> dict[str, Any]:
     return {
         "apiVersion": "operators.coreos.com/v1",
         "kind": "OperatorGroup",
-        "metadata": {"name": "komsco-aiops", "namespace": INSTALL_NAMESPACE},
+        "metadata": {"name": PACKAGE_NAME, "namespace": INSTALL_NAMESPACE},
         "spec": {"targetNamespaces": [INSTALL_NAMESPACE]},
     }
 
@@ -372,7 +615,7 @@ def aiops_installation() -> dict[str, Any]:
     return {
         "apiVersion": "aiops.komsco.io/v1alpha1",
         "kind": "AIOpsInstallation",
-        "metadata": {"name": "komsco-aiops", "namespace": INSTALL_NAMESPACE},
+        "metadata": {"name": INSTALLATION_NAME, "namespace": INSTALL_NAMESPACE},
         "spec": {
             "targetNamespace": TARGET_NAMESPACE,
             "createNamespace": True,
@@ -380,6 +623,9 @@ def aiops_installation() -> dict[str, Any]:
             "pluginReplicas": int(os.getenv("KOMSCO_AIOPS_PLUGIN_REPLICAS", "2")),
             "gatewayReplicas": int(os.getenv("KOMSCO_AIOPS_GATEWAY_REPLICAS", "1")),
             "enableConsolePlugin": True,
+            "consolePluginName": CONSOLE_PLUGIN_NAME,
+            "consolePluginDisplayName": CONSOLE_PLUGIN_DISPLAY_NAME,
+            "disabledConsolePluginNames": DISABLED_CONSOLE_PLUGIN_NAMES,
             "images": {
                 "plugin": PLUGIN_IMAGE,
                 "gateway": GATEWAY_IMAGE,
@@ -389,6 +635,14 @@ def aiops_installation() -> dict[str, Any]:
                 "diagnostics": os.getenv("KOMSCO_AIOPS_ENABLE_DIAGNOSTICS", "true").lower() == "true",
                 "mutations": os.getenv("KOMSCO_AIOPS_ENABLE_MUTATIONS", "true").lower() == "true",
                 "unrestrictedCommands": os.getenv("KOMSCO_AIOPS_ENABLE_UNRESTRICTED_COMMANDS", "true").lower() == "true",
+            },
+            "rag": {
+                "embeddingProvider": RAG_EMBEDDING_PROVIDER,
+                "embeddingApiStyle": RAG_EMBEDDING_API_STYLE,
+                "embeddingBaseUrl": RAG_EMBEDDING_BASE_URL,
+                "embeddingModel": RAG_EMBEDDING_MODEL,
+                "embeddingTimeoutSeconds": RAG_EMBEDDING_TIMEOUT_SECONDS,
+                "vectorDimensions": RAG_VECTOR_DIMENSIONS,
             },
         },
     }

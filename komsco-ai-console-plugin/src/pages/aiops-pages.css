@@ -9,18 +9,24 @@
   gap: 16px;
   align-items: flex-start;
   justify-content: space-between;
-  margin-block-end: 20px;
+  margin-block-end: 18px;
 }
 
 .komsco-ai-page__title-block {
   min-width: 0;
 }
 
-.komsco-ai-page__eyebrow {
+.komsco-ai-page__eyebrow,
+.komsco-ai-page__section-kicker {
   display: block;
   margin-block-end: 6px;
   font-size: var(--pf-t--global--font--size--body--sm);
   color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page h1,
+.komsco-ai-page h2 {
+  color: var(--pf-t--global--text--color--regular);
 }
 
 .komsco-ai-page h1 {
@@ -31,7 +37,6 @@
   font-size: 28px;
   font-weight: var(--pf-t--global--font--weight--body--bold);
   line-height: 1.25;
-  color: var(--pf-t--global--text--color--regular);
 }
 
 .komsco-ai-page__title-icon {
@@ -39,12 +44,19 @@
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  color: var(--pf-t--global--icon--color--brand--default);
-  background: var(--pf-t--global--background--color--primary--default);
-  border: 1px solid var(--pf-t--global--border--color--default);
-  border-radius: 8px;
+  width: 42px;
+  height: 42px;
+  color: #06c;
+  background: transparent;
+  border: 0;
+  border-radius: 10px;
+}
+
+.komsco-ai-page__product-icon {
+  display: block;
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
 }
 
 .komsco-ai-page__error {
@@ -64,57 +76,839 @@
   min-height: 260px;
 }
 
-.komsco-ai-page__stat-grid {
+.komsco-ai-page__overview {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 12px;
-  margin-block-end: 20px;
+  grid-template-columns: minmax(0, 1fr) minmax(260px, 360px);
+  gap: 16px;
+  align-items: stretch;
+  margin-block-end: 16px;
 }
 
-.komsco-ai-page__stat {
-  min-width: 0;
-  padding: 16px;
+.komsco-ai-page__overview-main,
+.komsco-ai-page__overview-side,
+.komsco-ai-page__metric,
+.komsco-ai-page__panel {
   background: var(--pf-t--global--background--color--primary--default);
   border: 1px solid var(--pf-t--global--border--color--default);
   border-radius: 8px;
 }
 
-.komsco-ai-page__stat span {
-  display: block;
-  margin-block-end: 8px;
+.komsco-ai-page__overview-main {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  min-width: 0;
+  padding: 20px;
+}
+
+.komsco-ai-page__overview-main h2 {
+  margin: 0 0 8px;
+  font-size: 22px;
+  line-height: 1.25;
+}
+
+.komsco-ai-page__overview-main p {
+  max-width: 760px;
+  margin: 0;
+  color: var(--pf-t--global--text--color--subtle);
+  line-height: 1.5;
+}
+
+.komsco-ai-page__overview-side {
+  display: grid;
+  gap: 6px;
+  align-content: center;
+  min-width: 0;
+  padding: 18px;
+}
+
+.komsco-ai-page__overview-side span {
   font-size: var(--pf-t--global--font--size--body--sm);
   color: var(--pf-t--global--text--color--subtle);
 }
 
-.komsco-ai-page__stat strong {
-  display: block;
-  overflow: hidden;
-  font-size: 24px;
-  line-height: 1.2;
+.komsco-ai-page__overview-side strong {
   color: var(--pf-t--global--text--color--regular);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__health-dial {
+  --dial-color: #f0ab00;
+
+  display: grid;
+  flex: 0 0 auto;
+  place-items: center;
+  width: 132px;
+  height: 132px;
+  background:
+    radial-gradient(circle at center, var(--pf-t--global--background--color--primary--default) 58%, transparent 60%),
+    conic-gradient(var(--dial-color) var(--health-score), #d2d2d2 0);
+  border-radius: 50%;
+}
+
+.komsco-ai-page__health-dial--unknown {
+  background:
+    radial-gradient(circle at center, var(--pf-t--global--background--color--primary--default) 58%, transparent 60%),
+    conic-gradient(#d2d7dc 0 100%);
+}
+
+.komsco-ai-page__health-dial--success {
+  --dial-color: #3e8635;
+}
+
+.komsco-ai-page__health-dial--warning {
+  --dial-color: #f0ab00;
+}
+
+.komsco-ai-page__health-dial--danger {
+  --dial-color: #c9190b;
+}
+
+.komsco-ai-page__health-dial div {
+  display: grid;
+  place-items: center;
+}
+
+.komsco-ai-page__health-dial strong {
+  font-size: 30px;
+  line-height: 1;
+}
+
+.komsco-ai-page__health-dial span {
+  margin-block-start: 4px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-block-end: 16px;
+}
+
+.komsco-ai-page__operator-flow {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__operator-flow-head {
+  display: flex;
+  gap: 12px;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__operator-flow-head h2 {
+  margin: 0;
+  font-size: var(--pf-t--global--font--size--heading--md);
+}
+
+.komsco-ai-page__operator-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.komsco-ai-page__operator-flow-item {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 11px 11px 11px 34px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__operator-flow-item::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 3px;
+  content: "";
+  background: #2b9af3;
+  border-radius: 8px 0 0 8px;
+}
+
+.komsco-ai-page__operator-flow-item.is-success::before {
+  background: #3e8635;
+}
+
+.komsco-ai-page__operator-flow-item.is-warning::before {
+  background: #f0ab00;
+}
+
+.komsco-ai-page__operator-flow-item.is-danger::before {
+  background: #c9190b;
+}
+
+.komsco-ai-page__operator-flow-icon {
+  position: absolute;
+  inset-block-start: 12px;
+  inset-inline-start: 12px;
+  color: #06c;
+}
+
+.komsco-ai-page__operator-flow-label,
+.komsco-ai-page__operator-flow-item small {
+  min-width: 0;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__operator-flow-item strong {
+  min-width: 0;
+  color: var(--pf-t--global--text--color--regular);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.komsco-ai-page__source-board {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__anomaly-board {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-inline-start: 4px solid #f0ab00;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__anomaly-board.is-success {
+  border-inline-start-color: #3e8635;
+}
+
+.komsco-ai-page__anomaly-board.is-danger {
+  border-inline-start-color: #c9190b;
+}
+
+.komsco-ai-page__anomaly-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__anomaly-head span {
+  display: block;
+  margin-block-end: 2px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__anomaly-head strong {
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.komsco-ai-page__anomaly-badges,
+.komsco-ai-page__anomaly-totals {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.komsco-ai-page__anomaly-head code,
+.komsco-ai-page__anomaly-totals span {
+  padding: 3px 8px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  white-space: nowrap;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__anomaly-totals .is-danger {
+  color: var(--pf-t--global--text--color--status--danger--default);
+  border-color: var(--pf-t--global--border--color--status--danger--default);
+}
+
+.komsco-ai-page__anomaly-totals .is-warning {
+  color: #8a5a00;
+  border-color: var(--pf-t--global--border--color--status--warning--default);
+}
+
+.komsco-ai-page__anomaly-list {
+  display: grid;
+  gap: 10px;
+}
+
+.komsco-ai-page__anomaly-item,
+.komsco-ai-page__anomaly-normal {
+  min-width: 0;
+  padding: 12px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__anomaly-item.is-danger {
+  border-color: var(--pf-t--global--border--color--status--danger--default);
+}
+
+.komsco-ai-page__anomaly-item.is-warning {
+  border-color: var(--pf-t--global--border--color--status--warning--default);
+}
+
+.komsco-ai-page__anomaly-item.is-active-demo {
+  background: #f5faff;
+  border-color: var(--pf-t--global--border--color--brand--default);
+  box-shadow: inset 3px 0 0 var(--pf-t--global--border--color--brand--default);
+}
+
+.komsco-ai-page__anomaly-item-head {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 8px;
+  align-items: center;
+  margin-block-end: 10px;
+}
+
+.komsco-ai-page__anomaly-item-head span,
+.komsco-ai-page__anomaly-item-head code {
+  padding: 3px 7px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__anomaly-item-head strong {
+  color: var(--pf-t--global--text--color--regular);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.komsco-ai-page__anomaly-item dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0;
+  font-size: var(--pf-t--global--font--size--body--sm);
+}
+
+.komsco-ai-page__anomaly-item dt {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__anomaly-item dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--pf-t--global--text--color--regular);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__anomaly-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+  padding-block-start: 10px;
+  margin-block-start: 10px;
+  border-block-start: 1px solid var(--pf-t--global--border--color--default);
+}
+
+.komsco-ai-page__demo-badge {
+  padding: 2px 7px;
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--body--sm);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__demo-badge.is-active {
+  color: var(--pf-t--global--text--color--status--success--default);
+  border-color: var(--pf-t--global--border--color--status--success--default);
+}
+
+.komsco-ai-page__anomaly-normal {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.komsco-ai-page__anomaly-normal svg {
+  flex: 0 0 auto;
+  color: #3e8635;
+}
+
+.komsco-ai-page__anomaly-normal span {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__action-candidate-board {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-inline-start: 4px solid #06c;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__action-candidate-board.is-success {
+  border-inline-start-color: #3e8635;
+}
+
+.komsco-ai-page__action-candidate-board.is-warning {
+  border-inline-start-color: #f0ab00;
+}
+
+.komsco-ai-page__action-candidate-board.is-danger {
+  border-inline-start-color: #c9190b;
+}
+
+.komsco-ai-page__action-candidate-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__action-candidate-head span {
+  display: block;
+  margin-block-end: 2px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__action-candidate-head strong {
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.komsco-ai-page__action-candidate-badges,
+.komsco-ai-page__action-candidate-policy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+}
+
+.komsco-ai-page__action-candidate-head code {
+  padding: 3px 8px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  white-space: nowrap;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__action-candidate-policy {
+  padding: 8px 10px;
+  color: var(--pf-t--global--text--color--subtle);
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px dashed var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__action-candidate-policy svg {
+  flex: 0 0 auto;
+  color: var(--pf-t--global--text--color--status--success--default);
+}
+
+.komsco-ai-page__action-candidate-note {
+  padding: 8px 10px;
+  color: var(--pf-t--global--text--color--subtle);
+  font-size: var(--pf-t--global--font--size--body--sm);
+  background: #f8fafc;
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__action-candidate-feedback {
+  padding: 8px 10px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__action-candidate-feedback.is-error {
+  color: var(--pf-t--global--text--color--status--danger--default);
+  background: var(--pf-t--global--background--color--status--danger--default);
+  border-color: var(--pf-t--global--border--color--status--danger--default);
+}
+
+.komsco-ai-page__action-candidate-feedback.is-success {
+  color: var(--pf-t--global--text--color--status--success--default);
+  background: var(--pf-t--global--background--color--status--success--default);
+  border-color: var(--pf-t--global--border--color--status--success--default);
+}
+
+.komsco-ai-page__action-candidate-list {
+  display: grid;
+  gap: 10px;
+}
+
+.komsco-ai-page__action-candidate,
+.komsco-ai-page__action-candidate-empty {
+  min-width: 0;
+  padding: 12px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__action-candidate-title {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 8px;
+  align-items: center;
+  margin-block-end: 10px;
+}
+
+.komsco-ai-page__action-candidate-title span,
+.komsco-ai-page__action-candidate-title code {
+  padding: 3px 7px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__action-candidate-title strong {
+  color: var(--pf-t--global--text--color--regular);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.komsco-ai-page__action-candidate dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 5px 10px;
+  margin: 0;
+  font-size: var(--pf-t--global--font--size--body--sm);
+}
+
+.komsco-ai-page__action-candidate dt {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__action-candidate dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--pf-t--global--text--color--regular);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__action-candidate-empty {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+}
+
+.komsco-ai-page__action-candidate-empty svg {
+  flex: 0 0 auto;
+  color: #3e8635;
+}
+
+.komsco-ai-page__action-candidate-empty span {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__source-board--pending {
+  grid-template-columns: minmax(0, 1fr);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__source-board--pending strong,
+.komsco-ai-page__source-board-head strong {
+  display: block;
+  margin-block-start: 2px;
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.komsco-ai-page__source-board--pending p {
+  margin: 0;
+}
+
+.komsco-ai-page__source-board-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__source-board-head span,
+.komsco-ai-page__monitoring-line span {
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__source-board-head code,
+.komsco-ai-page__monitoring-line code {
+  padding: 2px 7px;
+  white-space: nowrap;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__source-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.komsco-ai-page__source {
+  display: flex;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__source.is-danger {
+  border-color: var(--pf-t--global--border--color--status--danger--default);
+}
+
+.komsco-ai-page__source.is-warning {
+  border-color: var(--pf-t--global--border--color--status--warning--default);
+}
+
+.komsco-ai-page__source-main {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.komsco-ai-page__source-main strong {
+  overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.komsco-ai-page__grid {
+.komsco-ai-page__source-main span,
+.komsco-ai-page__source-main p {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__monitoring-line {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding-block-start: 2px;
+}
+
+.komsco-ai-page__monitoring-line em {
+  color: var(--pf-t--global--text--color--subtle);
+  font-style: normal;
+}
+
+.komsco-ai-page__customer-topology {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+  gap: 12px;
+  padding: 14px;
+  margin-block-end: 16px;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__customer-topology-head {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__customer-topology-head h2 {
+  margin: 0;
+  font-size: var(--pf-t--global--font--size--heading--md);
+}
+
+.komsco-ai-page__customer-topology-head code {
+  padding: 3px 8px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  white-space: nowrap;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__customer-topology-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.komsco-ai-page__customer-topology-node {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  gap: 4px;
+  padding: 12px 12px 12px 38px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-inline-start: 4px solid #2b9af3;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__customer-topology-node.is-success {
+  border-inline-start-color: #3e8635;
+}
+
+.komsco-ai-page__customer-topology-node.is-warning {
+  border-inline-start-color: #f0ab00;
+}
+
+.komsco-ai-page__customer-topology-node.is-danger {
+  border-inline-start-color: #c9190b;
+}
+
+.komsco-ai-page__customer-topology-icon {
+  position: absolute;
+  inset-block-start: 14px;
+  inset-inline-start: 14px;
+  color: #06c;
+}
+
+.komsco-ai-page__customer-topology-node span:not(.komsco-ai-page__customer-topology-icon),
+.komsco-ai-page__customer-topology-node small {
+  min-width: 0;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__customer-topology-node strong {
+  min-width: 0;
+  color: var(--pf-t--global--text--color--regular);
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__metric {
+  position: relative;
+  min-width: 0;
+  padding: 14px 16px 14px 52px;
+  overflow: hidden;
+}
+
+.komsco-ai-page__metric::before {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: 0;
+  width: 4px;
+  content: "";
+  background: #2b9af3;
+}
+
+.komsco-ai-page__metric--success::before {
+  background: #3e8635;
+}
+
+.komsco-ai-page__metric--warning::before {
+  background: #f0ab00;
+}
+
+.komsco-ai-page__metric--danger::before {
+  background: #c9190b;
+}
+
+.komsco-ai-page__metric-icon {
+  position: absolute;
+  inset-block-start: 16px;
+  inset-inline-start: 18px;
+  color: #06c;
+}
+
+.komsco-ai-page__metric--success .komsco-ai-page__metric-icon {
+  color: #3e8635;
+}
+
+.komsco-ai-page__metric--warning .komsco-ai-page__metric-icon {
+  color: #b98400;
+}
+
+.komsco-ai-page__metric--danger .komsco-ai-page__metric-icon {
+  color: #c9190b;
+}
+
+.komsco-ai-page__metric-label,
+.komsco-ai-page__metric-detail {
+  display: block;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__metric strong {
+  display: block;
+  margin-block: 5px 2px;
+  font-size: 24px;
+  line-height: 1.15;
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__dashboard-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.8fr);
   gap: 16px;
 }
 
 .komsco-ai-page__panel {
   min-width: 0;
   padding: 16px;
-  background: var(--pf-t--global--background--color--primary--default);
-  border: 1px solid var(--pf-t--global--border--color--default);
-  border-radius: 8px;
+}
+
+.komsco-ai-page__panel--wide {
+  grid-column: 1 / -1;
+}
+
+.komsco-ai-page__panel-heading {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-block-end: 12px;
+}
+
+.komsco-ai-page__panel-heading svg {
+  flex: 0 0 auto;
+  color: #06c;
 }
 
 .komsco-ai-page__panel h2 {
-  margin: 0 0 12px;
+  margin: 0;
   font-size: var(--pf-t--global--font--size--heading--md);
   font-weight: var(--pf-t--global--font--weight--body--bold);
-  color: var(--pf-t--global--text--color--regular);
 }
 
 .komsco-ai-page__empty {
@@ -124,6 +918,355 @@
   background: var(--pf-t--global--background--color--secondary--default);
   border: 1px dashed var(--pf-t--global--border--color--default);
   border-radius: 8px;
+}
+
+.komsco-ai-page__evidence-rail,
+.komsco-ai-page__capability-board,
+.komsco-ai-page__signal-stack,
+.komsco-ai-page__adapter-board,
+.komsco-ai-page__issue-list,
+.komsco-ai-page__policy-list {
+  display: grid;
+  gap: 10px;
+}
+
+.komsco-ai-page__evidence-item,
+.komsco-ai-page__issue,
+.komsco-ai-page__signal,
+.komsco-ai-page__adapter,
+.komsco-ai-page__policy-list div {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  min-width: 0;
+  padding: 12px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__signal,
+.komsco-ai-page__adapter {
+  align-items: center;
+}
+
+.komsco-ai-page__evidence-item strong,
+.komsco-ai-page__issue strong,
+.komsco-ai-page__signal strong,
+.komsco-ai-page__adapter strong,
+.komsco-ai-page__capability strong {
+  display: block;
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.komsco-ai-page__evidence-item span:last-child,
+.komsco-ai-page__issue span,
+.komsco-ai-page__signal span,
+.komsco-ai-page__adapter span,
+.komsco-ai-page__capability span,
+.komsco-ai-page__policy-list span {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__status-dot {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  margin-block-start: 5px;
+  background: #f0ab00;
+  border-radius: 50%;
+}
+
+.komsco-ai-page__status-dot.is-ok {
+  background: #3e8635;
+}
+
+.komsco-ai-page__status-dot.is-info {
+  background: #2b9af3;
+}
+
+.komsco-ai-page__issue svg,
+.komsco-ai-page__policy-list svg {
+  flex: 0 0 auto;
+  margin-block-start: 2px;
+  color: #06c;
+}
+
+.komsco-ai-page__issue svg {
+  color: #f0ab00;
+}
+
+.komsco-ai-page__capability {
+  padding: 12px;
+  border-inline-start: 4px solid #2b9af3;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__capability.is-success {
+  border-inline-start-color: #3e8635;
+}
+
+.komsco-ai-page__capability.is-warning {
+  border-inline-start-color: #f0ab00;
+}
+
+.komsco-ai-page__capability.is-danger {
+  border-inline-start-color: #c9190b;
+}
+
+.komsco-ai-page__contract-line {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 11px 12px;
+  color: var(--pf-t--global--text--color--regular);
+  background: #eef6ff;
+  border: 1px solid #73bcf7;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__endpoint-line {
+  display: grid;
+  grid-template-columns: minmax(110px, max-content) minmax(0, 1fr);
+  gap: 10px;
+  align-items: center;
+  padding: 10px 12px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__endpoint-line span {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__endpoint-line code,
+.komsco-ai-page__tool-plan pre {
+  overflow: auto;
+  font-size: var(--pf-t--global--font--size--body--sm);
+}
+
+.komsco-ai-page__tool-plan {
+  display: grid;
+  gap: 10px;
+}
+
+.komsco-ai-page__tool-plan-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.komsco-ai-page__tool-plan-summary div {
+  min-width: 0;
+  padding: 8px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__tool-plan-summary span,
+.komsco-ai-page__tool-plan-step small,
+.komsco-ai-page__tool-plan-step p,
+.komsco-ai-page__tool-plan-step em,
+.komsco-ai-page__tool-plan-missing span {
+  display: block;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__tool-plan-summary strong {
+  display: block;
+  min-width: 0;
+  margin-block-start: 2px;
+  color: var(--pf-t--global--text--color--regular);
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__tool-plan-steps {
+  display: grid;
+  gap: 8px;
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.komsco-ai-page__tool-plan-step,
+.komsco-ai-page__tool-plan-missing,
+.komsco-ai-page__tool-plan-waiting {
+  min-width: 0;
+  padding: 10px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__tool-plan-step.is-resolved {
+  border-inline-start: 3px solid #3e8635;
+}
+
+.komsco-ai-page__tool-plan-step.is-pending {
+  border-inline-start: 3px solid #f0ab00;
+}
+
+.komsco-ai-page__tool-plan-step-head {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  gap: 8px;
+  align-items: center;
+}
+
+.komsco-ai-page__tool-plan-step-index {
+  display: inline-grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  font-weight: 700;
+  color: #fff;
+  background: #06c;
+  border-radius: 999px;
+}
+
+.komsco-ai-page__tool-plan-step strong {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__tool-plan-step code,
+.komsco-ai-page__tool-plan-missing code {
+  padding: 3px 7px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  white-space: nowrap;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 999px;
+}
+
+.komsco-ai-page__tool-plan-step p,
+.komsco-ai-page__tool-plan-step em {
+  margin: 6px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__tool-plan-step em {
+  font-style: normal;
+}
+
+.komsco-ai-page__tool-plan-missing ul {
+  display: grid;
+  gap: 6px;
+  padding: 0;
+  margin: 8px 0 0;
+  list-style: none;
+}
+
+.komsco-ai-page__tool-plan-missing li {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.komsco-ai-page__tool-plan details {
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__tool-plan summary {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px;
+  cursor: pointer;
+}
+
+.komsco-ai-page__tool-plan summary span {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__tool-plan summary code {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.komsco-ai-page__tool-plan pre {
+  max-height: 260px;
+  margin: 0;
+  padding: 12px;
+  line-height: 1.45;
+  color: var(--pf-t--global--text--color--regular);
+  border-block-start: 1px solid var(--pf-t--global--border--color--default);
+}
+
+.komsco-ai-page__adapter {
+  align-items: stretch;
+}
+
+.komsco-ai-page__adapter-main {
+  display: grid;
+  width: 100%;
+  gap: 6px;
+  min-width: 0;
+}
+
+.komsco-ai-page__adapter-head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__adapter code,
+.komsco-ai-page__adapter-tools span {
+  flex: 0 0 auto;
+  padding: 3px 7px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--regular);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__adapter p,
+.komsco-ai-page__adapter em {
+  margin: 0;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__adapter em {
+  font-style: normal;
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.komsco-ai-page__adapter-requirements {
+  display: grid;
+  gap: 3px;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__adapter-requirements ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding-left: 16px;
+  margin: 0;
+}
+
+.komsco-ai-page__adapter-requirements li {
+  margin: 0;
+}
+
+.komsco-ai-page__adapter-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .komsco-ai-page__table-wrap {
@@ -153,36 +1296,332 @@
 
 .komsco-ai-page__table code {
   font-size: var(--pf-t--global--font--size--body--sm);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
-.komsco-ai-page__policy-list {
+.komsco-ai-page__table--chat {
+  min-width: 920px;
+}
+
+.komsco-ai-page__table--chat td:nth-child(2),
+.komsco-ai-page__table--chat td:nth-child(3) {
+  max-width: 420px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.komsco-ai-page__record-list,
+.komsco-ai-page__chat-log-list {
   display: grid;
-  gap: 12px;
+  gap: 10px;
 }
 
-.komsco-ai-page__policy-list div {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
+.komsco-ai-page__record-card,
+.komsco-ai-page__chat-log-card {
+  display: grid;
+  min-width: 0;
+  gap: 8px;
   padding: 12px;
   background: var(--pf-t--global--background--color--secondary--default);
   border: 1px solid var(--pf-t--global--border--color--default);
   border-radius: 8px;
 }
 
-.komsco-ai-page__policy-list svg {
-  flex: 0 0 auto;
-  margin-block-start: 2px;
-  color: var(--pf-t--global--icon--color--brand--default);
+.komsco-ai-page__record-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
 }
 
-@media (max-width: 768px) {
+.komsco-ai-page__record-card-head span,
+.komsco-ai-page__record-card dl,
+.komsco-ai-page__chat-log-card dl {
+  font-size: var(--pf-t--global--font--size--body--sm);
+}
+
+.komsco-ai-page__record-card-head span {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__record-card-head strong {
+  color: var(--pf-t--global--text--color--regular);
+}
+
+.komsco-ai-page__record-card code,
+.komsco-ai-page__chat-log-card code {
+  min-width: 0;
+  padding: 3px 7px;
+  overflow-wrap: anywhere;
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 6px;
+}
+
+.komsco-ai-page__record-card dl,
+.komsco-ai-page__chat-log-card dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 6px 10px;
+  margin: 0;
+}
+
+.komsco-ai-page__record-card dt,
+.komsco-ai-page__chat-log-card dt {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__record-card dd,
+.komsco-ai-page__chat-log-card dd {
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.komsco-ai-page__docs-hero {
+  display: flex;
+  gap: 18px;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding: 18px;
+  margin-block-end: 16px;
+  background:
+    linear-gradient(135deg, rgb(238 246 255 / 90%), rgb(255 255 255 / 98%)),
+    var(--pf-t--global--background--color--primary--default);
+  border: 1px solid #bee1f4;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-hero h2 {
+  margin: 0 0 8px;
+  font-size: var(--pf-t--global--font--size--heading--lg);
+}
+
+.komsco-ai-page__docs-hero p {
+  max-width: 760px;
+  margin: 0;
+  color: var(--pf-t--global--text--color--subtle);
+  line-height: 1.5;
+}
+
+.komsco-ai-page__docs-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
+.komsco-ai-page__docs-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.komsco-ai-page__docs-notice {
+  padding: 11px 13px;
+  margin-block-end: 16px;
+  color: #0f5132;
+  background: #f3faf2;
+  border: 1px solid #95d58e;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-status-line {
+  padding: 10px 12px;
+  margin-block-end: 16px;
+  color: var(--pf-t--global--text--color--subtle);
+  background: var(--pf-t--global--background--color--primary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-layout {
+  display: grid;
+  grid-template-columns: minmax(280px, 360px) minmax(0, 1fr);
+  gap: 16px;
+  align-items: stretch;
+}
+
+.komsco-ai-page__docs-list-panel,
+.komsco-ai-page__docs-viewer {
+  min-height: 560px;
+}
+
+.komsco-ai-page__docs-list-panel {
+  display: flex;
+  flex-direction: column;
+}
+
+.komsco-ai-page__docs-list {
+  display: grid;
+  gap: 8px;
+}
+
+.komsco-ai-page__docs-item {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  gap: 5px;
+  padding: 12px;
+  color: var(--pf-t--global--text--color--regular);
+  text-align: start;
+  cursor: pointer;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-item:hover,
+.komsco-ai-page__docs-item:focus-visible {
+  border-color: #2b9af3;
+  outline: none;
+  box-shadow: 0 0 0 1px rgb(43 154 243 / 25%);
+}
+
+.komsco-ai-page__docs-item--active {
+  background: #eef6ff;
+  border-color: #2b9af3;
+  box-shadow: inset 3px 0 0 #06c;
+}
+
+.komsco-ai-page__docs-item strong,
+.komsco-ai-page__docs-item span,
+.komsco-ai-page__docs-item small {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.komsco-ai-page__docs-item span,
+.komsco-ai-page__docs-item small {
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__docs-viewer {
+  display: flex;
+  flex-direction: column;
+}
+
+.komsco-ai-page__docs-detail {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-block-end: 12px;
+}
+
+.komsco-ai-page__docs-detail div {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-detail span {
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: var(--pf-t--global--text--color--subtle);
+}
+
+.komsco-ai-page__docs-detail strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.komsco-ai-page__docs-safety {
+  padding: 10px 12px;
+  margin-block-end: 12px;
+  color: #795600;
+  background: #fff7db;
+  border: 1px solid #f4c145;
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-preview-list {
+  display: grid;
+  gap: 10px;
+}
+
+.komsco-ai-page__docs-preview {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  background: var(--pf-t--global--background--color--secondary--default);
+  border: 1px solid var(--pf-t--global--border--color--default);
+  border-radius: 8px;
+}
+
+.komsco-ai-page__docs-preview-head {
+  display: flex;
+  gap: 10px;
+  align-items: baseline;
+  justify-content: space-between;
+  min-width: 0;
+}
+
+.komsco-ai-page__docs-preview-head strong {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.komsco-ai-page__docs-preview-head span {
+  flex: 0 0 auto;
+  font-size: var(--pf-t--global--font--size--body--sm);
+  color: #06c;
+}
+
+.komsco-ai-page__docs-preview p {
+  margin: 0;
+  line-height: 1.55;
+  color: var(--pf-t--global--text--color--regular);
+  white-space: pre-wrap;
+}
+
+.komsco-ai-page__docs-preview small {
+  color: var(--pf-t--global--text--color--subtle);
+  overflow-wrap: anywhere;
+}
+
+@media (width <= 1100px) {
+  .komsco-ai-page__overview,
+  .komsco-ai-page__dashboard-grid,
+  .komsco-ai-page__docs-layout {
+    grid-template-columns: 1fr;
+  }
+
+  .komsco-ai-page__metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .komsco-ai-page__operator-flow-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .komsco-ai-page__customer-topology-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (width <= 768px) {
   .komsco-ai-page {
     padding: 16px;
   }
 
-  .komsco-ai-page__header {
+  .komsco-ai-page__header,
+  .komsco-ai-page__overview-main {
     flex-direction: column;
   }
 
@@ -190,7 +1629,51 @@
     font-size: 24px;
   }
 
-  .komsco-ai-page__grid {
+  .komsco-ai-page__metrics {
     grid-template-columns: 1fr;
+  }
+
+  .komsco-ai-page__operator-flow-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .komsco-ai-page__operator-flow-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .komsco-ai-page__customer-topology-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .komsco-ai-page__customer-topology-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .komsco-ai-page__source-board-head {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .komsco-ai-page__docs-hero {
+    flex-direction: column;
+  }
+
+  .komsco-ai-page__docs-actions {
+    justify-content: flex-start;
+  }
+
+  .komsco-ai-page__docs-detail {
+    grid-template-columns: 1fr;
+  }
+
+  .komsco-ai-page__source-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .komsco-ai-page__health-dial {
+    width: 116px;
+    height: 116px;
   }
 }

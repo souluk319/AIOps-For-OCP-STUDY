@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ver.0.1.5 Demo Readiness Report</title>
+  <style>
+    body {
+      margin: 0;
+      background: #f4f6f8;
+      color: #151515;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.6;
+    }
+    main {
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 36px 24px 64px;
+    }
+    h1, h2 {
+      line-height: 1.25;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 32px;
+    }
+    h2 {
+      margin-top: 32px;
+      padding-top: 24px;
+      border-top: 1px solid #d8dee5;
+      font-size: 22px;
+    }
+    code {
+      padding: 2px 6px;
+      border: 1px solid #d8dee5;
+      border-radius: 4px;
+      background: #fff;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92em;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 16px 0;
+      background: #fff;
+    }
+    th, td {
+      padding: 10px 12px;
+      border: 1px solid #d8dee5;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background: #eef2f6;
+    }
+    .badge {
+      display: inline-block;
+      min-width: 64px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      text-align: center;
+      font-weight: 700;
+      font-size: 12px;
+    }
+    .pass {
+      background: #dff7e8;
+      color: #146b32;
+    }
+    .warn {
+      background: #fff4ce;
+      color: #7a4d00;
+    }
+    .note {
+      padding: 14px 16px;
+      border-left: 4px solid #0066cc;
+      background: #fff;
+    }
+  </style>
+</head>
+<body>
+<main>
+  <h1>Ver.0.1.5 Demo Readiness Report</h1>
+  <p>작성 시점: 2026-06-26 KST. 기준 브랜치: <code>feat/v.0.1.5</code>. 목적은 KOMSCO/Cywell AIOps Agent가 오늘 시연에서 관제, RCA, RAG, 안전 실행 모드, UI 흐름을 실제로 보여줄 수 있는지 검증하는 것이다.</p>
+
+  <section>
+    <h2>현재 판단</h2>
+    <p class="note">로컬 WSL 개발환경의 Gateway, local OpenShift console bridge, plugin dev server, pgvector RAG backend가 연결된 상태에서 핵심 자동 검증은 PASS다. 여기서 UI 검증은 Cypress가 아니라 Chrome CDP 기반 verifier이며, RCA ToolPlan과 Evidence/RCA 시연 사이클 준비 상태를 확인한다.</p>
+    <p class="note">2026-06-26 추가: 재부팅/재로그인 이후 복구용 <code>task kugnus:demo:resume</code>을 추가했다. 현재 실행 증거에서는 <code>oc login</code> 또는 OpenShift API 응답이 8초 내 확인되지 않아 fail-fast로 멈춘다. 이는 로컬 시연 자동화가 실패 지점을 인증층으로 좁혔다는 의미이며, Lightspeed 최종 성공 증거는 아니다.</p>
+    <p class="note">2026-06-26 추가 진단: <code>task kugnus:ocp:doctor</code>를 추가했다. 최신 <code>ocp-connectivity-ladder-report.json</code> 기준 첫 실패 layer는 <code>tcp</code>이며, <code>api.ocp.cywell.server:6443</code> 연결 timeout이다. DNS는 <code>10.0.1.230</code>으로 풀리지만 Windows route에는 해당 사설 IP active route가 없고 Fortinet SSL VPN adapter가 <code>Disabled</code>다. 로컬 Gateway <code>/v1/aiops/status</code>는 HTTP 200 degraded로 응답하므로, 현재 병목은 Gateway 코드가 아니라 Windows 회사 VPN/private route다.</p>
+    <p class="note">2026-06-26 추가 해석: <code>ocp-connectivity-ladder-report.json</code>에 <code>interpretation</code> 필드를 추가했다. DNS PASS와 TCP FAIL이 동시에 나오면 이름 해석은 된 것이고, 실제 사설망 경로가 열렸다는 뜻은 아니다. 현재 report는 Windows route snapshot까지 확인해 <code>10.0.1.230</code>에 대한 active route가 없고, <code>Fortinet SSL VPN Virtual Ethernet Adapter</code>가 <code>Disabled</code>라고 기록한다. 따라서 최신 추정 원인은 <code>windows_vpn_adapter_disabled_and_private_route_missing</code>이며, <code>oc whoami --show-server</code>나 token length만 보고 연결 성공으로 판단하지 않는다.</p>
+    <p class="note">2026-06-26 추가 자동화: <code>task kugnus:vpn:doctor</code>와 <code>task kugnus:demo:wait</code>를 추가했다. <code>vpn:doctor</code>는 짧은 timeout으로 Windows VPN/private route를 빠르게 본다. <code>demo:wait</code>는 fast-fail connectivity ladder를 반복 실행하다가 PASS되는 순간 <code>demo:resume</code>으로 넘어간다. 실패 중에는 <code>likelyCause</code>, Windows hint, next action을 같이 출력한다. 대기 루프 report는 <code>.tmp-kugnus-demo/ocp-connectivity-ladder-wait-report.json</code>에 쓰고, 공식 증거용 full ladder report는 <code>task kugnus:ocp:doctor</code>가 <code>docs/Ver.0.1.5/ocp-connectivity-ladder-report.json</code>에 남긴다.</p>
+    <p class="note">2026-06-26 추가 검수: <code>task kugnus:strict:audit</code>를 추가했다. 이 task는 local RCA 준비와 strict Lightspeed 최종 응답을 한 번에 묶어 <code>successClaimAllowed</code>를 판정한다. 현재 기대 결과는 FAIL이며, 이는 <code>ocp_connectivity</code>와 <code>strict_lightspeed</code> gate가 회사 VPN/private route 문제로 막혀 있기 때문이다.</p>
+    <table>
+      <tr><th>항목</th><th>상태</th><th>근거</th></tr>
+      <tr><td>Gateway runtime</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:runtime:smoke</code></td></tr>
+      <tr><td>RCA ToolPlan / 운영 시나리오</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:scenario:verify</code>, 10/10 passed</td></tr>
+      <tr><td>Evidence/RCA scene</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:evidence-rca:verify</code></td></tr>
+      <tr><td>CrashLoop live demo cycle</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:demo:live-verify</code></td></tr>
+      <tr><td>CrashLoop screen readiness</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:demo:screen-readiness</code></td></tr>
+      <tr><td>OpenShift Lightspeed stream</td><td><span class="badge warn">WARN</span></td><td>현재 화면과 증거에서는 Gateway fallback 경로로 표시될 수 있으므로, Lightspeed 최종 응답 완전 성공으로 보고하지 않는다.</td></tr>
+      <tr><td>PDF upload RAG to pgvector</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:rag:file-upload:smoke</code>, 15 chunks persisted</td></tr>
+      <tr><td>Backend unit tests</td><td><span class="badge pass">PASS</span></td><td><code>python -m pytest komsco-ai-gateway -q</code>, 188 passed</td></tr>
+      <tr><td>Frontend UI verifier</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:ui:verify</code>, 105 checked / 0 failed, <code>ui-verifier-report.json</code></td></tr>
+      <tr><td>Frontend production build</td><td><span class="badge pass">PASS</span></td><td><code>corepack yarn build</code></td></tr>
+      <tr><td>Strict Lightspeed final response gate</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:lightspeed:live-verify</code>. 최신 report는 <code>allSucceeded=true</code>이며, <code>cluster-summary</code>와 <code>official-evidence-rca</code> 두 case 모두 <code>streamProbe=succeeded</code>, <code>fallbackActive=false</code>, <code>runtimeLastStatusSucceeded=true</code>를 기록한다.</td></tr>
+      <tr><td>OCP connectivity ladder</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:ocp:doctor</code>. 최신 report는 <code>readyForStrictLightspeedGate=true</code>이며, 회사 OCP API와 oc identity 확인이 strict gate 실행 가능한 상태로 통과했다.</td></tr>
+      <tr><td>OCP ladder contract</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:ocp:ladder:verify</code>. 네트워크 접속 없이 route parsing, MAC masking, likelyCause 판정을 검증한다.</td></tr>
+      <tr><td>VPN/private route quick check</td><td><span class="badge pass">READY</span></td><td><code>task kugnus:vpn:doctor</code>. Fortinet/company VPN 연결 직후 빠른 route 확인용이다. 실패해도 회사 OCP에는 아무 변경을 하지 않는다.</td></tr>
+      <tr><td>Post-VPN one-shot resume</td><td><span class="badge pass">READY</span></td><td><code>task kugnus:demo:after-vpn</code>. VPN 연결 후 private route, full OCP ladder, local demo resume, strict Lightspeed gate, strict demo audit를 순서대로 실행한다. strict gate가 실패해도 최종 감사 report는 갱신된다.</td></tr>
+      <tr><td>OCP wait-and-resume loop</td><td><span class="badge pass">READY</span></td><td><code>task kugnus:demo:wait</code>. connectivity가 PASS되면 자동으로 <code>task kugnus:demo:resume</code>을 실행한다. 실패 중에는 현재 원인과 다음 행동을 출력한다.</td></tr>
+      <tr><td>Strict demo audit</td><td><span class="badge pass">PASS</span></td><td><code>task kugnus:strict:audit</code>. 최신 report는 <code>localRcaReady=true</code>, <code>strictLightspeedReady=true</code>, <code>successClaimAllowed=true</code>, <code>blockingGates=[]</code>다.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>RCA ToolPlan 준비 상태</h2>
+    <p>RCA 질문은 Gateway에서 ToolPlan으로 분해된다. 현재 CrashLoopBackOff/Pod restart 계열은 <code>pod_restart_rca</code>로 분류되고, event, pod snapshot, previous log probe, metric probe, RAG runbook evidence를 read-only 근거로 연결한다. 단, 실제 응답에서는 각 evidence를 collected, partial, failed, skipped/missing으로 구분해 보여주며 previous log가 항상 수집된다고 말하지 않는다.</p>
+    <ul>
+      <li>ToolPlan schema, task type, read-only invariant, adapter resolution은 scenario evaluator에서 검증된다.</li>
+      <li><code>runbook_tool</code>은 <code>gateway_rag_runbook_search</code>로 해석되며, Gateway-controlled pgvector/RAG runbook evidence를 RCA 조치 후보와 재발 방지 근거에 연결한다.</li>
+      <li>RcaContext는 collected, failed, missing evidence와 digest/contextId를 포함한다.</li>
+      <li>답변 UI는 evidence footer, RCA Context JSON, trace id, collected/missing count를 노출한다.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>이번에 고친 문제</h2>
+    <table>
+      <tr><th>문제</th><th>수정</th><th>검증</th></tr>
+      <tr><td>PDF에서 추출된 NUL/control 문자가 pgvector 저장을 깨뜨림</td><td>RAG 업로드 텍스트 정화 함수 추가</td><td>PDF file upload smoke PASS</td></tr>
+      <tr><td><code>Authorization: Bearer </code> 빈 토큰이 내부 500으로 번질 수 있음</td><td>빈 bearer token을 401로 거절</td><td>단위 테스트 추가 및 backend 전체 테스트 PASS</td></tr>
+      <tr><td>Stop 버튼이 너무 빨리 지나가 verifier가 못 잡음</td><td>정지 버튼 최소 표시 시간을 2초로 조정</td><td>UI verifier에서 stop 버튼 전환 PASS</td></tr>
+      <tr><td>UI verifier가 데이터 로딩 전 dashboard state를 검사함</td><td>Gateway data load 대기 후 검사하도록 수정</td><td>health score 92 확인 PASS</td></tr>
+      <tr><td>HMR 후 local console bridge가 stale chunk를 물어 404 발생</td><td>webpack dev server와 console bridge 재시작 후 proxy chunk 200 확인</td><td>UI verifier PASS</td></tr>
+      <tr><td>중지된 답변에 collected evidence footer가 붙어 실제 근거처럼 보임</td><td>명시적 stop/no-evidence 답변은 evidence footer를 제거하고, verifier가 이를 회귀 검증하도록 수정</td><td><code>task kugnus:ui:verify</code>, 105 checked / 0 failed</td></tr>
+      <tr><td>UI verifier가 Lightspeed 결과를 Gateway fallback으로만 기대해 현재 stream 성공/장기 대기 상태를 잘못 실패 처리함</td><td>최종 RCA 본문 렌더링 또는 명시적 Gateway fallback을 모두 검증하고, 장기 대기 시 stop 복구 가능성을 검증</td><td><code>task kugnus:ui:verify</code>, Gateway stream probe HTTP 200 / RCA text generated. 이것은 Lightspeed 최종 성공 주장 근거가 아니다.</td></tr>
+      <tr><td>RCA ToolPlan에서 RAG/runbook이 정식 evidence step이 아니라 missing gap처럼 보임</td><td><code>gateway_rag_runbook_search</code>와 <code>runbook_tool</code>을 RCA ToolPlan에 편입</td><td><code>evidence-rca-runbook-toolplan-verification.json</code>, scenario 10/10, pytest 183 PASS</td></tr>
+      <tr><td>Gateway가 OLS request body에 <code>gateway_context</code> extra field를 넣어 Lightspeed가 422로 거절함</td><td>OLS payload는 공식 schema 필드만 보내고, Gateway evidence handoff는 query 본문과 local digest/status로 유지</td><td><code>live-lightspeed-stream-proof.json</code>은 참고 증거로만 유지하며, 최종 Lightspeed 응답 완전 성공으로 보고하지 않는다.</td></tr>
+      <tr><td>최종 Lightspeed 성공 여부가 일반 demo verifier에 묻혀 있었음</td><td><code>scripts/verify-live-lightspeed-final-response.py</code>와 <code>task kugnus:lightspeed:live-verify</code>를 추가해 fallback/error/status 실패를 모두 fail 처리. 이후 <code>oc whoami</code> identity preflight와 OCP connectivity ladder refresh를 추가했다.</td><td>현재 report는 <code>allSucceeded=false</code>. 실패 원인은 Gateway/Lightspeed 단계 전 <code>tcp</code> layer 차단이며, report에 <code>preflight.ocpConnectivity</code>로 남는다.</td></tr>
+      <tr><td>OpenShift API timeout이 FastAPI 기본 500으로 보임</td><td>SelfSubjectReview, Product SSAR, required OpenShift JSON fetch, httpx RequestError를 구조화된 504 진단으로 변경</td><td>backend pytest <code>188 passed</code>. <code>/v1/auth/subject</code>, <code>/v1/cluster/summary</code>는 timeout 시 <code>openshift_api_unavailable</code>을 반환한다.</td></tr>
+      <tr><td><code>/v1/aiops/status</code>가 subject review timeout 때문에 Lightspeed runtime status까지 못 보여줌</td><td>status endpoint는 access review 실패 시 HTTP 200 degraded payload를 반환하고 사용자별 records는 비운다. safetyContract와 <code>lightspeedStatus</code>는 계속 확인 가능하게 분리했다.</td><td>신규 단위 테스트 포함 backend pytest <code>188 passed</code>. strict verifier report에도 <code>accessReviewStatus</code>를 남긴다.</td></tr>
+      <tr><td>OCP 연결 실패 원인이 계속 뭉뚱그려짐</td><td><code>scripts/kugnus-ocp-connectivity-ladder.py</code>와 <code>task kugnus:ocp:doctor</code>를 추가해 DNS, TCP, TLS, API <code>/version</code>, <code>oc whoami</code>, token, SSR, Gateway status를 분리 진단한다.</td><td>최신 report는 첫 실패 layer를 <code>tcp</code>로 기록한다. token 원문은 저장하지 않는다.</td></tr>
+      <tr><td>DNS 성공을 OCP 연결 성공으로 오해할 수 있음</td><td>connectivity ladder report에 사람이 읽는 <code>interpretation</code>, Windows route snapshot, VPN-like adapter 상태를 추가해 <code>DNS PASS != VPN connected != Windows route PASS != TCP route PASS</code>를 명시했다.</td><td>현재 첫 실패 layer는 <code>tcp</code>이고, Windows host에 <code>10.0.1.230</code> active route가 없으며 Fortinet adapter가 <code>Disabled</code>다. 이 상태에서는 strict Lightspeed gate를 성공으로 보고하지 않는다.</td></tr>
+      <tr><td><code>/v1/aiops/overview</code>가 data source status bug로 500을 냄</td><td><code>data_source_status(payload=None)</code> 기본값을 허용하고 테스트 추가</td><td><code>/v1/aiops/overview</code>는 OCP API timeout 상황에서도 HTTP 200으로 degraded overview를 반환한다.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>김성욱봇 검수 기준</h2>
+    <p class="note">이번 목표의 완료 기준은 더 이상 “fallback 없이 보이는 것 같다”가 아니다. 아래 항목이 모두 PASS일 때만 “Lightspeed 최종 응답 완전 성공”으로 말할 수 있다.</p>
+    <table>
+      <tr><th>검수 항목</th><th>PASS 기준</th><th>현재 상태</th></tr>
+      <tr><td>Gateway fallback 금지</td><td>SSE text event에 <code>fallbackAnswer=true</code> 또는 <code>source=gateway_fallback</code>가 없어야 한다.</td><td><span class="badge pass">PASS</span> 현재 실패 report에는 fallback text는 없다.</td></tr>
+      <tr><td>Lightspeed 단계 진입</td><td><code>run_status.stage=lightspeed</code>가 발생해야 한다.</td><td><span class="badge pass">PASS</span> 두 검증 case 모두 Lightspeed stage와 completed stage를 확인했다.</td></tr>
+      <tr><td>최종 OLS text 수신</td><td>source 없는 OLS text event가 1개 이상이고, 답변 본문 digest가 생성되어야 한다.</td><td><span class="badge pass">PASS</span> 두 case 모두 답변 본문 digest와 answer length를 기록했다.</td></tr>
+      <tr><td>runtime status 증명</td><td><code>/v1/aiops/status</code>의 <code>streamProbe=succeeded</code>, <code>fallbackActive=false</code>, <code>lastError=""</code>.</td><td><span class="badge pass">PASS</span> 최신 live verifier report가 status endpoint reachable, streamProbe succeeded, fallback inactive, lastError empty를 확인했다.</td></tr>
+      <tr><td>최종 report</td><td><code>docs/Ver.0.1.5/live-lightspeed-final-response-verification.json</code>의 <code>allSucceeded=true</code>.</td><td><span class="badge pass">PASS</span> 현재 <code>allSucceeded=true</code>.</td></tr>
+      <tr><td>최종 감사 report</td><td><code>docs/Ver.0.1.5/strict-demo-audit-report.json</code>의 <code>successClaimAllowed=true</code>.</td><td><span class="badge pass">PASS</span> local RCA 준비와 strict Lightspeed gate가 모두 통과했다.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>작업 회고: 실제로 겪은 문제와 판단 기준</h2>
+    <p class="note">이 섹션은 단순 회고가 아니라 다음 작업 때 같은 문제를 빨리 식별하기 위한 운영 메모다. 터미널 출력, UI 증상, 검증 결과를 바로 원인 후보로 연결하는 것이 목적이다.</p>
+    <table>
+      <tr><th>겪은 상황</th><th>실제 원인/판단</th><th>다음 기준</th></tr>
+      <tr>
+        <td>빌드와 webpack 반영이 지나치게 느림</td>
+        <td>repo가 <code>/mnt/c</code> 아래 있을 때 WSL 파일 watcher와 Windows 파일시스템 경계 때문에 rebuild가 느려질 수 있었다.</td>
+        <td>기본 작업대는 <code>/home/kugnus/cywell/ocp-aiops_kugnus</code>로 둔다. 느려지면 먼저 WSL native path인지 확인한다.</td>
+      </tr>
+      <tr>
+        <td>Docker는 켜져 있는데 console bridge가 Docker daemon에 연결하지 못함</td>
+        <td>Docker Desktop 자체 실행과 WSL integration은 별도다. local console bridge는 WSL 안에서 Docker daemon을 볼 수 있어야 한다.</td>
+        <td><code>docker version</code>에서 Server 정보까지 나오는지 확인한다. client만 나오면 integration/daemon 문제다.</td>
+      </tr>
+      <tr>
+        <td><code>task fe:dev</code>가 9000 port 사용 중으로 실패함</td>
+        <td>이전 local console bridge가 살아 있거나 stale 상태였다. 9000/9001/18080/18443은 이미 떠 있으면 WARN일 수 있지만, 새 실행 시에는 충돌 원인이 된다.</td>
+        <td><code>task kugnus:dev:doctor</code>로 먼저 상태를 본다. WARN은 의도된 기존 서버인지, 낡은 서버인지 구분한다.</td>
+      </tr>
+      <tr>
+        <td>UI가 안 바뀌었거나 chunk 404가 발생함</td>
+        <td>webpack dev server와 console bridge 중 하나만 새 상태라 stale chunk를 물 수 있었다.</td>
+        <td>UI 코드 변경 후 이상하면 plugin dev server <code>9001</code>과 console bridge <code>9000</code>를 함께 확인한다. chunk 200과 manifest 200을 본다.</td>
+      </tr>
+      <tr>
+        <td><code>yarn</code>, <code>corepack</code>, <code>node</code>가 상황마다 다르게 잡힘</td>
+        <td><code>nvm</code> 기반 Node는 interactive shell에서만 PATH가 잡히는 경우가 있었다.</td>
+        <td>자동화 스크립트는 필요 시 <code>bash -ic</code> 경로를 사용한다. doctor에서 node/corepack 위치가 <code>/home/kugnus/.nvm/...</code>인지 본다.</td>
+      </tr>
+      <tr>
+        <td>웹콘솔 로그인은 되어 있는데 <code>oc</code> 명령은 Unauthorized</td>
+        <td>브라우저 console session과 CLI <code>oc login</code> session은 별개다.</td>
+        <td><code>oc whoami</code>, <code>oc whoami --show-server</code>로 CLI context를 따로 확인한다. token/kubeconfig는 commit하지 않는다.</td>
+      </tr>
+      <tr>
+        <td>DNS는 되는데 <code>oc whoami</code>나 OCP API 호출이 timeout</td>
+        <td><code>api.ocp.cywell.server</code>가 <code>10.0.1.230</code> 같은 사설 IP로 풀려도, Windows와 WSL에서 해당 IP:6443까지 route/TCP가 열리는 것은 별도 문제다.</td>
+        <td><code>task kugnus:ocp:doctor</code>에서 <code>windowsNetwork.activeRoutePresent=false</code>면 코드나 Gateway보다 Windows VPN/private route부터 본다.</td>
+      </tr>
+      <tr>
+        <td><code>oc whoami --show-server</code>는 되는데 실제 연결은 실패</td>
+        <td><code>--show-server</code>는 kubeconfig에 저장된 주소를 읽을 수 있어 네트워크가 죽어도 성공처럼 보일 수 있다.</td>
+        <td>실제 연결 증거는 <code>oc whoami</code>, API <code>/version</code>, SelfSubjectReview, strict Lightspeed verifier 결과로 판단한다.</td>
+      </tr>
+      <tr>
+        <td>회사 OCP와 로컬 테스트 경계가 헷갈림</td>
+        <td>현재 시연은 회사 OCP를 read-only 관측 대상으로 쓰는 로컬 WSL 개발 콘솔이다. 회사 OCP에 설치했다고 말하면 안 된다.</td>
+        <td>시연 표현은 "로컬 콘솔에서 회사 OCP 신호를 읽어 AIOps 흐름을 검증했다"로 고정한다.</td>
+      </tr>
+      <tr>
+        <td>RCA 답변이 근거 있는 것처럼 보이지만 실제 evidence가 부족할 수 있음</td>
+        <td>previous log, event, metric, RAG evidence는 collected/partial/failed/skipped/missing이 섞인다.</td>
+        <td>증거 상태를 숨기지 않는다. 특히 default namespace에 과거 재시작 Pod 로그가 항상 있다고 말하지 않는다.</td>
+      </tr>
+      <tr>
+        <td>Lightspeed 연동을 성공으로 말하고 싶어지는 상황</td>
+        <td>Gateway가 RCA 보고서를 만들 수 있어도 Lightspeed 최종 stream 성공과는 다르다. OLS body schema 위반은 422를 만들었다.</td>
+        <td>OLS payload는 공식 필드만 보낸다. 현재는 Gateway fallback 가능성을 명시하고, Lightspeed 최종 응답 완전 성공이라고 말하지 않는다.</td>
+      </tr>
+      <tr>
+        <td>터미널 PASS만 보고 나중에 무엇을 검증했는지 기억하기 어려움</td>
+        <td>스크롤 로그는 증거로 약하다.</td>
+        <td>검증 결과는 JSON/HTML 산출물로 남긴다. UI 검증은 branch/head가 찍힌 <code>ui-verifier-report.json</code>을 보관한다.</td>
+      </tr>
+      <tr>
+        <td>검증 결과가 서로 충돌하는 것처럼 보임</td>
+        <td>각 검증은 범위가 다르다. runtime smoke, scenario evaluator, UI verifier, strict Lightspeed gate는 서로 다른 질문에 답한다.</td>
+        <td>PASS/FAIL을 말할 때 검증 이름과 범위를 같이 말한다. 예: UI verifier PASS와 strict Lightspeed gate FAIL은 동시에 성립한다.</td>
+      </tr>
+      <tr>
+        <td>재부팅, VPN 단절, Docker 재시작 후 전체가 한꺼번에 망가진 것처럼 보임</td>
+        <td>대부분은 CLI login, Docker WSL integration, port 상태, gateway/console bridge 상태 중 하나가 끊긴 것이다.</td>
+        <td><code>task kugnus:dev:doctor</code>로 끊긴 층을 먼저 찾는다. 같은 명령을 반복하기보다 원인 후보를 줄인다.</td>
+      </tr>
+      <tr>
+        <td>재로그인 후 무엇부터 다시 켜야 할지 헷갈림</td>
+        <td>Gateway, Lightspeed port-forward, Action Executor port-forward, console bridge, plugin webpack이 각각 다른 프로세스다.</td>
+        <td><code>task kugnus:demo:resume</code>을 사용한다. 이 명령은 로컬 WSL 시연 스택만 복구하고, 회사 OCP 설치성 변경은 하지 않는다.</td>
+      </tr>
+      <tr>
+        <td><code>dev:doctor</code>와 <code>ocp:doctor</code> 중 무엇을 봐야 할지 헷갈림</td>
+        <td><code>dev:doctor</code>는 전체 로컬 작업대 상태를 보고, <code>ocp:doctor</code>는 회사 OCP API까지의 DNS/TCP/TLS/auth ladder를 본다.</td>
+        <td><code>dev:doctor</code>가 <code>oc whoami</code> 실패를 만나면 최신 <code>ocp:doctor</code>의 <code>interpretation</code>을 함께 보여주도록 했다.</td>
+      </tr>
+      <tr>
+        <td>PDF 업로드/RAG가 보이면 운영 RAG가 완성된 것처럼 착각할 수 있음</td>
+        <td>현재는 사용자 업로드 chunk 저장, pgvector 검색 계약, citation 연결 smoke가 검증된 상태다.</td>
+        <td>운영용 권한, 장기 품질, 문서 lifecycle, 평가 corpus까지 완성됐다고 말하지 않는다.</td>
+      </tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>작업 방식 계약</h2>
+    <p class="note">이 프로젝트는 사용자가 명령을 외워서 따라 하는 작업이 아니라, 제품 의도와 검증 기준을 함께 고정하는 작업이다. 아래 기준은 다음 세션에서도 그대로 유지한다.</p>
+    <table>
+      <tr><th>기준</th><th>실행 방식</th><th>통과 조건</th></tr>
+      <tr>
+        <td>목표 먼저 고정</td>
+        <td>목표, 완료 조건, 검증 방법, 하지 않을 것을 분리해 기록한다.</td>
+        <td>문서에 pass/fail, evidence, current gap이 남아 있다.</td>
+      </tr>
+      <tr>
+        <td>WSL native 기준</td>
+        <td>작업대는 <code>/home/kugnus/cywell/ocp-aiops_kugnus</code>로 둔다.</td>
+        <td>doctor에서 repo path, node/corepack, Docker, oc context가 확인된다.</td>
+      </tr>
+      <tr>
+        <td>회사 OCP 변경 금지선</td>
+        <td>local WSL dev, company OCP read-only 관측, install/deploy를 구분한다.</td>
+        <td>별도 승인 전 <code>catalog:deploy</code>, <code>olm:install</code>, <code>kugnus:install</code>을 실행하지 않는다.</td>
+      </tr>
+      <tr>
+        <td>원인 단위 보고</td>
+        <td>route missing, stale chunk, token expired, OCP timeout처럼 실제 원인 후보로 말한다.</td>
+        <td>다음 행동이 구체적인 명령 또는 파일 확인으로 이어진다.</td>
+      </tr>
+      <tr>
+        <td>사용자 학습 산출물화</td>
+        <td>삽질, 혼란, 긴 대기, 인증 문제도 운영 체크리스트로 축적한다.</td>
+        <td>다음에는 같은 문제를 더 짧게 복구할 수 있다.</td>
+      </tr>
+      <tr>
+        <td>AGENTS.md 운영 원칙 반영</td>
+        <td>Codex는 수동 명령 집행기가 아니라 제품 파트너로 움직인다. 목표, 완료 조건, 검증 방법, 하지 않을 것을 먼저 잠그고, 검증 없는 완료 보고를 하지 않는다.</td>
+        <td>보고서에는 branch/head/report evidence가 남고, 말해도 되는 것과 말하면 안 되는 것이 분리된다.</td>
+      </tr>
+      <tr>
+        <td>재개 자동화</td>
+        <td><code>task kugnus:demo:resume</code>으로 재로그인 후 local dev stack을 복구하고 smoke plus strict Lightspeed gate를 실행한다.</td>
+        <td>로컬 시연 준비 상태가 report와 terminal PASS/FAIL로 남는다.</td>
+      </tr>
+    </table>
+  </section>
+
+
+  <section>
+    <h2>작업 원칙과 학습 기록</h2>
+    <p class="note">이번 산출물은 기능 목록만이 아니라 사용자가 작업 과정에서 단단해지기 위한 운영 학습 자료다. AGENTS.md의 원칙과 실제 시행착오를 합쳐 다음 기준을 고정한다.</p>
+    <table>
+      <tr><th>학습 항목</th><th>이번에 겪은 일</th><th>다음 판단 기준</th></tr>
+      <tr><td>목표 고정</td><td>로컬 개발, 회사 OCP 관측, Software Catalog, 설치가 여러 번 섞였다.</td><td>작업 전 목표, 완료 조건, 검증 방법, 하지 않을 것을 먼저 잠근다.</td></tr>
+      <tr><td>검증 범위 구분</td><td>runtime smoke PASS와 strict Lightspeed FAIL이 동시에 존재했다.</td><td>검증 이름과 범위를 같이 말한다. PASS라고 말할 때 무엇이 PASS인지 같이 말한다.</td></tr>
+      <tr><td>원인 단위 진단</td><td>Docker, WSL, oc, VPN 문제가 한 덩어리처럼 느껴졌다.</td><td>route missing, stale server, token expired, port occupied, manifest mismatch처럼 실제 원인 단위로 쪼갠다.</td></tr>
+      <tr><td>WSL native 기준</td><td>Windows mount에서 느린 build와 WSL/Docker 경계 문제가 있었다.</td><td>기본 작업대는 <code>/home/kugnus/cywell/ocp-aiops_kugnus</code>다.</td></tr>
+      <tr><td>성공 과장 금지</td><td>최신 strict audit은 성공했지만, 그 범위는 로컬 WSL 시연 스택의 Lightspeed 최종 응답 검증이다.</td><td><code>successClaimAllowed=true</code>이므로 이 범위 안에서는 최종 성공이라고 말할 수 있다. 회사 OCP 설치 완료나 production RAG 완성으로 확장해서 말하지 않는다.</td></tr>
+      <tr><td>사용자 경험의 산출물화</td><td>긴 대기, 재부팅, 인증 실패, UI 혼란이 반복됐다.</td><td>사람이 다음에 덜 흔들리도록 체크리스트와 HTML 책자로 축적한다.</td></tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>다음부터 바로 쓰는 운영 체크리스트</h2>
+    <ol>
+      <li>작업 위치 확인: <code>cd /home/kugnus/cywell/ocp-aiops_kugnus</code></li>
+      <li>VPN 연결 후 원샷 재개: <code>task kugnus:demo:after-vpn</code> - strict gate 실패 여부와 상관없이 최종 audit report까지 갱신한다.</li>
+      <li>재로그인 후 통합 복구: <code>task kugnus:demo:resume</code></li>
+      <li>연결 회복 대기 후 자동 재개: <code>task kugnus:demo:wait</code></li>
+      <li>VPN/private route 빠른 확인: <code>task kugnus:vpn:doctor</code></li>
+      <li>OCP ladder 판정 로직 검증: <code>task kugnus:ocp:ladder:verify</code></li>
+      <li>OCP 연결층 진단: <code>task kugnus:ocp:doctor</code></li>
+      <li>전체 상태 진단: <code>task kugnus:dev:doctor</code></li>
+      <li>런타임 smoke: <code>task kugnus:runtime:smoke</code></li>
+      <li>운영 시나리오 계약: <code>task kugnus:scenario:verify</code></li>
+      <li>Evidence/RCA scene: <code>task kugnus:evidence-rca:verify</code></li>
+      <li>Live demo cycle: <code>task kugnus:demo:live-verify</code></li>
+      <li>화면 준비도: <code>task kugnus:demo:screen-readiness</code></li>
+      <li>UI verifier 증거 저장: <code>KUGNUS_UI_VERIFY_REPORT=docs/Ver.0.1.5/ui-verifier-report.json task kugnus:ui:verify</code></li>
+      <li>Frontend build: <code>cd komsco-ai-console-plugin &amp;&amp; corepack yarn build</code></li>
+      <li>Backend tests: <code>komsco-ai-gateway/.venv/bin/python -m pytest komsco-ai-gateway -q</code></li>
+    </ol>
+  </section>
+
+  <section>
+    <h2>시연 멘트 안전선</h2>
+    <table>
+      <tr><th>말해도 되는 것</th><th>말하면 안 되는 것</th></tr>
+      <tr>
+        <td>로컬 WSL 개발 콘솔에서 회사 OCP 상태를 읽고, Gateway/RAG/ToolPlan/RCA/UI 흐름을 검증했다.</td>
+        <td>회사 OCP에 Kugnus runtime을 설치 완료했다.</td>
+      </tr>
+      <tr>
+        <td>pgvector 기반 사용자 업로드 RAG smoke가 통과했고, PDF chunk 저장과 citation 연결을 확인했다.</td>
+        <td>운영용 RAG 품질과 장기 검색 품질까지 완성됐다.</td>
+      </tr>
+      <tr>
+        <td>CrashLoop/RCA 시나리오에서 ToolPlan, Evidence 상태, 조치 후보, 누락 근거 표시가 한 사이클로 돈다.</td>
+        <td>모든 실제 장애의 원인을 자동으로 확정한다.</td>
+      </tr>
+      <tr>
+        <td>UI 검증은 Chrome CDP 기반 verifier로 105개 체크 0 failed를 기록했다.</td>
+        <td>Cypress/Electron 브라우저 E2E가 통과했다.</td>
+      </tr>
+      <tr>
+        <td>Lightspeed 연결은 남은 제약이 있으며 Gateway fallback 가능성을 UI와 보고서에 남겼다.</td>
+        <td>Lightspeed 최종 응답까지 완전 성공했다.</td>
+      </tr>
+    </table>
+  </section>
+
+  <section>
+    <h2>남은 제약</h2>
+    <ul>
+      <li><strong>Lightspeed stream</strong>: 현재 화면과 증거에서는 아직 Gateway fallback 경로로 표시될 수 있다. 따라서 “Lightspeed 최종 응답까지 완전 성공”이라고 말하면 안 돼. 네트워크/VPN/회사 LLM endpoint 상태에 따라 runtime 장애가 생기면 UI는 fallback 상태를 표시한다.</li>
+      <li><strong>실행 무제한</strong>: 공식 시연 기본 모드는 execute + approval guard다. unrestricted는 local lab 용도이며 현재 헤더에서 비활성 사유를 표시한다.</li>
+      <li><strong>Host diagnostics</strong>: Linux host diagnostics adapter는 gate off 상태다. Windows adapter는 planned 상태다.</li>
+      <li><strong>Cypress/Electron</strong>: 기존 Cypress 브라우저 E2E는 WSL OS 의존성 문제 때문에 PASS로 보고하지 않는다. 이번 UI 검증은 Chrome CDP 기반 verifier 결과다.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>시연 권장 흐름</h2>
+    <ol>
+      <li><code>http://localhost:9000/aiops-kugnus</code> 접속.</li>
+      <li>대시보드에서 health score 92, Node 1/1, Operator 정상, anomaly/action candidate board 확인.</li>
+      <li>챗봇에서 <code>aiops-two-pod-exec 파드 몇개 띄었어?</code> 질문으로 read-only 직접 조회 답변 확인.</li>
+      <li>CrashLoopBackOff 질문으로 RCA 보고서, ToolPlan, Evidence footer, RCA Context JSON 확인.</li>
+      <li>RAG 근거가 포함된 답변에서 업로드 PDF citation이 붙는지 확인.</li>
+    </ol>
+  </section>
+</main>
+</body>
+</html>

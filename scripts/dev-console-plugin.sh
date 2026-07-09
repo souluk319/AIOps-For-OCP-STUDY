@@ -5,21 +5,17 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PLUGIN_DIR="${ROOT_DIR}/komsco-ai-console-plugin"
 
-load_env_file() {
-  local file="$1"
-  if [ ! -f "$file" ]; then
+# shellcheck source=lib/safe-env.sh
+. "${ROOT_DIR}/scripts/lib/safe-env.sh"
+
+load_env_files() {
+  if [ "${KOMSCO_AIOPS_SKIP_ENV_FILES:-false}" = "true" ]; then
     return
   fi
 
-  set -a
-  # shellcheck source=/dev/null
-  . "$file"
-  set +a
-}
-
-load_env_files() {
   load_env_file "${ROOT_DIR}/.env"
   load_env_file "${ROOT_DIR}/.env.local"
+  unset_placeholder_env_vars OPENSHIFT_API_SERVER OPENSHIFT_SERVER OPENSHIFT_NAMESPACE
   OPENSHIFT_API_SERVER="${OPENSHIFT_API_SERVER:-${OPENSHIFT_SERVER:-}}"
   OPENSHIFT_USERNAME="${OPENSHIFT_USERNAME:-${OPENSHIFT_USER:-}}"
   OPENSHIFT_PASSWORD="${OPENSHIFT_PASSWORD:-${OPENSHIFT_PASS:-}}"
@@ -27,16 +23,24 @@ load_env_files() {
 
 load_env_files
 
+is_wsl() {
+  grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null
+}
+
 PLUGIN_HOST="${PLUGIN_HOST:-127.0.0.1}"
+PLUGIN_NAME="${KOMSCO_AIOPS_CONSOLE_PLUGIN_NAME:-cywell-aiops-console-plugin}"
 PLUGIN_PORT="${PLUGIN_PORT:-9001}"
 CONSOLE_PORT="${CONSOLE_PORT:-9000}"
 GATEWAY_PORT="${GATEWAY_PORT:-18080}"
-GATEWAY_ENDPOINT="${GATEWAY_ENDPOINT:-http://localhost:${GATEWAY_PORT}}"
+GATEWAY_ENDPOINT="$(normalize_gateway_endpoint_for_console_bridge "${GATEWAY_ENDPOINT:-}" "$GATEWAY_PORT")"
 INSTALL_DEPS="${INSTALL_DEPS:-false}"
 PLUGIN_LOG="${PLUGIN_LOG:-${ROOT_DIR}/.dev-console-plugin-webpack.log}"
 CONSOLE_LOG="${CONSOLE_LOG:-${ROOT_DIR}/.dev-console-plugin-console.log}"
+YARN_CLI="${YARN_CLI:-${PLUGIN_DIR}/.yarn/releases/yarn-4.13.0.cjs}"
 CONSOLE_TOKEN_CHECK_INTERVAL="${CONSOLE_TOKEN_CHECK_INTERVAL:-60}"
 CONSOLE_HEALTH_URL="${CONSOLE_HEALTH_URL:-http://127.0.0.1:${CONSOLE_PORT}/api/kubernetes/version}"
+PLUGIN_STARTUP_WAIT_ATTEMPTS="${PLUGIN_STARTUP_WAIT_ATTEMPTS:-1200}"
+CONSOLE_STARTUP_WAIT_ATTEMPTS="${CONSOLE_STARTUP_WAIT_ATTEMPTS:-1200}"
 OPENSHIFT_INSECURE_SKIP_TLS_VERIFY="${OPENSHIFT_INSECURE_SKIP_TLS_VERIFY:-false}"
 OPENSHIFT_RELOGIN_COMMAND="${OPENSHIFT_RELOGIN_COMMAND:-}"
 
@@ -49,6 +53,21 @@ require_cmd() {
     echo "Missing required command: $1" >&2
     exit 1
   fi
+}
+
+run_yarn() {
+  if command -v yarn >/dev/null 2>&1; then
+    yarn "$@"
+    return
+  fi
+
+  if [ -f "$YARN_CLI" ]; then
+    node "$YARN_CLI" "$@"
+    return
+  fi
+
+  echo "Missing yarn. Install yarn or keep ${YARN_CLI} available." >&2
+  exit 1
 }
 
 port_open() {
@@ -131,25 +150,6 @@ token_fingerprint() {
   printf "%s" "$token" | sha256sum | awk '{print $1}'
 }
 
-oc_login_from_env() {
-  if [ -z "${OPENSHIFT_TOKEN:-}" ] || [ -z "${OPENSHIFT_API_SERVER:-}" ]; then
-    return 1
-  fi
-
-  local login_args=(login "--token=${OPENSHIFT_TOKEN}" "--server=${OPENSHIFT_API_SERVER}")
-  if is_truthy "$OPENSHIFT_INSECURE_SKIP_TLS_VERIFY"; then
-    login_args+=(--insecure-skip-tls-verify=true)
-  fi
-
-  oc "${login_args[@]}" >/dev/null
-
-  if [ -n "${OPENSHIFT_NAMESPACE:-}" ]; then
-    oc project "$OPENSHIFT_NAMESPACE" >/dev/null
-  fi
-
-  oc whoami >/dev/null
-}
-
 has_relogin_credentials() {
   [ -n "${OPENSHIFT_API_SERVER:-}" ] && [ -n "${OPENSHIFT_USERNAME:-}" ] && [ -n "${OPENSHIFT_PASSWORD:-}" ]
 }
@@ -169,13 +169,13 @@ oc_login_from_credentials() {
     login_args+=(--insecure-skip-tls-verify=true)
   fi
 
-  oc "${login_args[@]}" >/dev/null
+  timeout "${OPENSHIFT_LOGIN_TIMEOUT_SECONDS:-30}s" oc "${login_args[@]}" >/dev/null
 
   if [ -n "${OPENSHIFT_NAMESPACE:-}" ]; then
-    oc project "$OPENSHIFT_NAMESPACE" >/dev/null
+    oc_quick project "$OPENSHIFT_NAMESPACE" >/dev/null
   fi
 
-  oc whoami >/dev/null
+  oc_quick whoami >/dev/null
 }
 
 run_relogin_command() {
@@ -184,13 +184,13 @@ run_relogin_command() {
   echo "Refreshing oc login: ${reason}"
 
   if [ -n "${OPENSHIFT_RELOGIN_COMMAND:-}" ]; then
-    bash -lc "$OPENSHIFT_RELOGIN_COMMAND" >/dev/null
+    run_shell_with_timeout "$OPENSHIFT_RELOGIN_COMMAND" >/dev/null
 
     if [ -n "${OPENSHIFT_NAMESPACE:-}" ]; then
-      oc project "$OPENSHIFT_NAMESPACE" >/dev/null
+      oc_quick project "$OPENSHIFT_NAMESPACE" >/dev/null
     fi
 
-    oc whoami >/dev/null
+    oc_quick whoami >/dev/null
     return $?
   fi
 
@@ -201,7 +201,7 @@ ensure_oc_login() {
   load_env_files
 
   if [ -n "${OPENSHIFT_RELOGIN_COMMAND:-}" ] || has_relogin_credentials; then
-    if oc whoami >/dev/null 2>&1; then
+    if oc_quick whoami >/dev/null 2>&1; then
       return 0
     fi
 
@@ -212,28 +212,7 @@ ensure_oc_login() {
     return 0
   fi
 
-  if [ -n "${OPENSHIFT_TOKEN:-}" ] && [ -n "${OPENSHIFT_API_SERVER:-}" ]; then
-    local current_token=""
-    local current_fingerprint=""
-    local env_fingerprint=""
-
-    if oc whoami >/dev/null 2>&1; then
-      current_token="$(oc whoami --show-token 2>/dev/null || true)"
-    fi
-
-    current_fingerprint="$(token_fingerprint "$current_token" 2>/dev/null || true)"
-    env_fingerprint="$(token_fingerprint "$OPENSHIFT_TOKEN" 2>/dev/null || true)"
-    if [ -z "$current_fingerprint" ] || [ "$current_fingerprint" != "$env_fingerprint" ]; then
-      if ! oc_login_from_env; then
-        echo "OPENSHIFT_TOKEN in .env/.env.local is not accepted by the API server. Refresh it or remove it and run oc login manually." >&2
-        return 1
-      fi
-    fi
-    oc whoami >/dev/null
-    return $?
-  fi
-
-  oc whoami >/dev/null 2>&1
+  oc_quick whoami >/dev/null 2>&1
 }
 
 current_token_fingerprint() {
@@ -241,8 +220,12 @@ current_token_fingerprint() {
     return 1
   fi
 
-  oc whoami >/dev/null
-  oc whoami --show-token 2>/dev/null | sha256sum | awk '{print $1}'
+  local token
+  token="$(oc_quick whoami -t 2>/dev/null || true)"
+  if [ -z "$token" ]; then
+    return 1
+  fi
+  token_fingerprint "$token"
 }
 
 console_health_status() {
@@ -270,10 +253,10 @@ start_console() {
   fi
 
   printf '[%s] Starting local console bridge with current oc token\n' "$(date -Is)" >>"$CONSOLE_LOG"
-  yarn start-console >>"$CONSOLE_LOG" 2>&1 &
+  run_yarn start-console >>"$CONSOLE_LOG" 2>&1 &
   CONSOLE_PID="$!"
 
-  if ! wait_for_port "127.0.0.1" "$CONSOLE_PORT"; then
+  if ! wait_for_port "127.0.0.1" "$CONSOLE_PORT" "$CONSOLE_STARTUP_WAIT_ATTEMPTS"; then
     echo "Console bridge failed. Log: $CONSOLE_LOG" >&2
     cat "$CONSOLE_LOG" >&2
     return 1
@@ -304,17 +287,17 @@ trap cleanup EXIT INT TERM
 require_cmd oc
 require_cmd curl
 require_cmd sha256sum
-require_cmd yarn
+require_cmd node
 
 if ! ensure_oc_login; then
-  echo "oc login이 필요합니다. .env.local에 OPENSHIFT_API_SERVER/OPENSHIFT_TOKEN을 설정하거나 oc login을 먼저 수행하세요." >&2
+  echo "oc login이 필요합니다. OPENSHIFT_TOKEN을 env에 넣지 말고 oc login 후 현재 토큰을 oc whoami -t로 조회하게 하세요." >&2
   exit 1
 fi
 
 cd "$PLUGIN_DIR"
 
 if [ "$INSTALL_DEPS" = "true" ]; then
-  yarn install
+  run_yarn install
 elif [ ! -d node_modules ]; then
   echo "node_modules가 없습니다. INSTALL_DEPS=true task fe:dev 또는 cd komsco-ai-console-plugin && yarn install을 실행하세요." >&2
   exit 1
@@ -324,10 +307,10 @@ if port_open "$PLUGIN_HOST" "$PLUGIN_PORT"; then
   echo "Using existing plugin dev server: http://${PLUGIN_HOST}:${PLUGIN_PORT}"
 else
   : > "$PLUGIN_LOG"
-  yarn start >"$PLUGIN_LOG" 2>&1 &
+  run_yarn start >"$PLUGIN_LOG" 2>&1 &
   PLUGIN_PID="$!"
 
-  if ! wait_for_port "$PLUGIN_HOST" "$PLUGIN_PORT"; then
+  if ! wait_for_port "$PLUGIN_HOST" "$PLUGIN_PORT" "$PLUGIN_STARTUP_WAIT_ATTEMPTS"; then
     echo "Plugin dev server failed. Log: $PLUGIN_LOG" >&2
     cat "$PLUGIN_LOG" >&2
     exit 1
@@ -338,12 +321,18 @@ else
 fi
 
 export CONSOLE_PORT
-if [ -z "${BRIDGE_PLUGIN_PROXY:-}" ]; then
-  BRIDGE_PLUGIN_PROXY=$(printf '{"services":[{"consoleAPIPath":"/api/proxy/plugin/komsco-ai-console-plugin/ai-gateway/","endpoint":"%s","authorize":true}]}' "$GATEWAY_ENDPOINT")
+EXPECTED_PROXY_PATH="/api/proxy/plugin/${PLUGIN_NAME}/ai-gateway/"
+if [ -n "${BRIDGE_PLUGIN_PROXY:-}" ] &&
+  [ "${KOMSCO_AIOPS_ALLOW_CUSTOM_BRIDGE_PROXY:-false}" = "true" ] &&
+  [[ "$BRIDGE_PLUGIN_PROXY" == *"$EXPECTED_PROXY_PATH"* ]]; then
+  :
+else
+  BRIDGE_PLUGIN_PROXY=$(printf '{"services":[{"consoleAPIPath":"/api/proxy/plugin/%s/ai-gateway/","endpoint":"%s","authorize":true}]}' "$PLUGIN_NAME" "$GATEWAY_ENDPOINT")
 fi
 export BRIDGE_PLUGIN_PROXY
 
 echo "Gateway proxy endpoint: ${GATEWAY_ENDPOINT}"
+echo "Bridge plugin proxy path: ${EXPECTED_PROXY_PATH}"
 echo "Console URL: http://localhost:${CONSOLE_PORT}"
 
 start_console

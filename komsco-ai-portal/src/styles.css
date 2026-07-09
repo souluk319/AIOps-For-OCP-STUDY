@@ -105,24 +105,11 @@ button:disabled {
 }
 
 .portal-brand__mark {
-  position: relative;
-  display: grid;
-  width: 34px;
-  height: 34px;
-  color: #ffffff;
-  background: linear-gradient(135deg, #e11d48, #ef4444 50%, #f97316);
+  width: 40px;
+  height: 40px;
+  flex: 0 0 auto;
   border-radius: 10px;
-  box-shadow: 0 10px 24px rgba(239, 68, 68, 0.26);
-  place-items: center;
-}
-
-.portal-brand__mark::before {
-  width: 15px;
-  height: 15px;
-  content: "";
-  border: 2px solid rgba(255, 255, 255, 0.92);
-  border-radius: 4px;
-  transform: rotate(45deg);
+  box-shadow: 0 12px 28px rgba(56, 214, 193, 0.18);
 }
 
 .portal-brand h1 {
@@ -398,19 +385,20 @@ button:disabled {
   position: relative;
 }
 
-.portal-alarm::after {
+.portal-alarm__badge {
   position: absolute;
   top: -5px;
   right: -4px;
   display: grid;
-  width: 18px;
+  min-width: 18px;
   height: 18px;
+  padding: 0 5px;
   font-size: 11px;
   font-weight: 800;
+  line-height: 1;
   color: #ffffff;
-  content: "6";
   background: var(--red);
-  border-radius: 50%;
+  border-radius: 999px;
   place-items: center;
 }
 
@@ -591,11 +579,16 @@ button:disabled {
 
 .hero-pill {
   position: absolute;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   top: 10px;
   right: 14px;
+  min-height: 24px;
   padding: 4px 8px;
   font-size: 11px;
   font-weight: 800;
+  line-height: 1.2;
   color: #70ffbd;
   background: rgba(16, 185, 129, 0.16);
   border: 1px solid rgba(16, 185, 129, 0.3);
@@ -926,6 +919,18 @@ button:disabled {
   color: #738196;
 }
 
+.scope-row .status-badge,
+.queue-row .status-badge,
+.action-row .status-badge,
+.alert-row .status-badge,
+.impact-candidate-row .status-badge,
+.impact-stack-row .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 0;
+}
+
 .scope-row b {
   font-size: 13px;
   color: #059669;
@@ -1053,7 +1058,9 @@ button:disabled {
   padding: 0 8px;
   font-size: 11.5px;
   font-weight: 800;
+  line-height: 1.2;
   border-radius: 7px;
+  white-space: nowrap;
 }
 
 .status-badge.is-ok {
@@ -2737,6 +2744,12 @@ button:disabled {
   border-bottom: 1px solid #eef2f7;
 }
 
+.audit-ledger-table th:nth-child(2),
+.audit-ledger-table td:nth-child(2) {
+  width: 118px;
+  text-align: center;
+}
+
 .audit-ledger-table td strong,
 .audit-ledger-table td small {
   display: block;
@@ -2755,8 +2768,10 @@ button:disabled {
 .ledger-phase {
   display: inline-flex;
   align-items: center;
-  min-width: 70px;
+  justify-content: center;
+  min-width: 92px;
   height: 22px;
+  margin-inline: auto;
   padding: 0 8px;
   font-size: 11px;
   font-weight: 900;
@@ -3196,6 +3211,62 @@ button:disabled {
   min-width: 258px;
 }
 
+.rca-product-contract {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.rca-product-contract article {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 14px 16px;
+  background: #ffffff;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--blue);
+  border-radius: 10px;
+  box-shadow: var(--shadow-soft);
+}
+
+.rca-product-contract article:nth-child(2) {
+  border-left-color: var(--green);
+}
+
+.rca-product-contract span {
+  font-size: 12px;
+  font-weight: 900;
+  color: var(--blue);
+}
+
+.rca-product-contract article:nth-child(2) span {
+  color: var(--green);
+}
+
+.rca-product-contract strong {
+  font-size: 16px;
+  line-height: 1.25;
+  color: #0f172a;
+}
+
+.rca-product-contract p {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1.55;
+  color: #334155;
+}
+
+.rca-product-contract b {
+  font-size: 12px;
+  color: #1d4ed8;
+}
+
+.rca-product-contract .portal-button {
+  justify-self: start;
+  margin-top: 2px;
+}
+
 .rca-main-grid {
   display: grid;
   grid-template-columns: minmax(280px, 0.78fr) minmax(0, 1.18fr) minmax(380px, 1.04fr);
@@ -3564,14 +3635,20 @@ button:disabled {
 }
 
 .runbook-gate-list em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
   justify-self: end;
   padding: 4px 7px;
   font-size: 10.5px;
   font-style: normal;
   font-weight: 900;
+  line-height: 1.2;
   color: #b45309;
   background: var(--orange-soft);
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .runbook-gate-list small {
@@ -3790,11 +3867,17 @@ button:disabled {
 }
 
 .rca-evidence-grid em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24px;
   padding: 4px 7px;
   font-size: 11px;
   font-style: normal;
   font-weight: 900;
+  line-height: 1.2;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .rca-evidence-grid em.is-normal {
@@ -4781,9 +4864,9 @@ button:disabled {
 
 .event-inbox article {
   display: grid;
-  grid-template-columns: 58px minmax(0, 1fr);
+  grid-template-columns: 54px minmax(0, 1fr);
   gap: 10px;
-  align-items: start;
+  align-items: center;
   padding: 11px;
   background: #ffffff;
   border: 1px solid var(--line-soft);
@@ -4797,6 +4880,23 @@ button:disabled {
 
 .event-inbox article.is-ok {
   border-left-color: var(--green);
+}
+
+.event-inbox .status-badge,
+.event-ledger .status-badge,
+.issue-correlation-list .status-badge {
+  display: inline-flex;
+  align-self: center;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  min-width: 46px;
+  min-height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1.2;
+  border-radius: 8px;
 }
 
 .event-inbox button,
@@ -4882,7 +4982,7 @@ button:disabled {
 
 .event-ledger article {
   display: grid;
-  grid-template-columns: 72px minmax(0, 1fr) auto;
+  grid-template-columns: 54px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   min-height: 70px;
@@ -4931,7 +5031,7 @@ button:disabled {
 
 .issue-correlation-list article {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: 46px minmax(0, 1fr) auto;
   gap: 10px;
   align-items: center;
   padding: 10px;
@@ -5529,6 +5629,14 @@ button:disabled {
   color: var(--blue);
 }
 
+.doc-list .status-badge,
+.wiki-index-compact .status-badge,
+.wiki-search-results .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .doc-preview {
   padding: 6px;
 }
@@ -5876,6 +5984,20 @@ button:disabled {
   white-space: nowrap;
 }
 
+.report-type-rail .status-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 900;
+  line-height: 1.2;
+  text-align: center;
+  white-space: nowrap;
+}
+
 .report-type-rail small {
   display: -webkit-box;
   font-size: 11.5px;
@@ -6212,13 +6334,16 @@ button:disabled {
 
 .report-preview-sev {
   display: inline-flex;
-  min-width: 42px;
   align-items: center;
   justify-content: center;
+  min-width: 42px;
+  min-height: 24px;
   padding: 5px 7px;
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 950;
+  line-height: 1.2;
   border-radius: 999px;
+  white-space: nowrap;
 }
 
 .report-preview-sev.is-risk {
@@ -7024,6 +7149,7 @@ button:disabled {
   .map-control-strip,
   .rca-active-header,
   .rca-case-header,
+  .rca-product-contract,
   .rca-main-grid,
   .topology-inspector__body {
     grid-template-columns: 1fr;
@@ -7192,6 +7318,7 @@ button:disabled {
   .rca-active-header,
   .rca-active-header dl,
   .rca-case-header,
+  .rca-product-contract,
   .rca-main-grid,
   .map-control-strip,
   .topology-inspector__body,

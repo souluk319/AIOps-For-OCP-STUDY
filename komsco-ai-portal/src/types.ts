@@ -7,7 +7,8 @@ export type NavView =
   | 'alerts'
   | 'wiki'
   | 'reports'
-  | 'settings';
+  | 'settings'
+  | 'v2';
 
 export type Severity = 'ok' | 'warn' | 'risk';
 
@@ -117,18 +118,24 @@ export type AiopsRuntimeStatus = {
       diagnosticsControllerConfigured: boolean;
       diagnosticsEnabled: boolean;
       mutationsEnabled: boolean;
+      rag?: Record<string, unknown>;
       recordStoreConfigMap?: string;
       recordStoreEnabled: boolean;
+      safetyContract?: Record<string, unknown>;
       unrestrictedCommandsEnabled?: boolean;
     };
     records: {
       actionProposals: AiopsRecord[];
       auditRecords?: AiopsRecord[];
       approvalDecisions: AiopsRecord[];
+      chatTranscripts?: AiopsRecord[];
       diagnosticRequests: AiopsRecord[];
       executionRecords: AiopsRecord[];
       sealedActionPlans: AiopsRecord[];
     };
+    accessReviewStatus?: Record<string, unknown>;
+    productAccessReview?: Record<string, unknown>;
+    subject?: Record<string, unknown>;
   };
 };
 

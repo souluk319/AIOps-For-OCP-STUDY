@@ -1,297 +1,423 @@
 import * as React from 'react';
-import { Button, Card, CardBody, Spinner, TextArea } from '@patternfly/react-core';
+import { Card, CardBody } from '@patternfly/react-core';
+import * as ReactDOM from 'react-dom';
+import AssistantAnswerActions from './AssistantActionRecords';
+import AssistantComposer from './AssistantComposer';
+import AssistantCreateActionPlanButtons from './AssistantCreateActionPlanButtons';
+import AssistantEvidenceFooter from './AssistantEvidenceFooter';
+import AssistantEmptyState from './AssistantEmptyState';
+import AssistantHeader from './AssistantHeader';
+import AssistantHistoryPanel from './AssistantHistoryPanel';
+import AssistantImageLightbox from './AssistantImageLightbox';
+import AssistantInsightRail from './AssistantInsightRail';
+import AssistantMessageHeader from './AssistantMessageHeader';
+import AssistantResizeHandles from './AssistantResizeHandles';
+import AssistantSurfacePortal from './AssistantSurfacePortal';
+import { renderFormattedContent } from './AssistantMessageContent';
+import AssistantToolPlanFooter from './AssistantToolPlanFooter';
+import ProgressTimeline, {
+  formatToolTitle,
+  normalizeToolName,
+  rcaContextPhaseLabel,
+} from './AssistantProgressTimeline';
 import {
-  ClipboardIcon,
-  CompressArrowsAltIcon,
-  ExclamationCircleIcon,
-  ExclamationTriangleIcon,
-  ExpandArrowsAltIcon,
-  OpenshiftIcon,
-  PaperclipIcon,
-  PaperPlaneIcon,
-  RobotIcon,
-  ServerIcon,
-  ShieldAltIcon,
-  TerminalIcon,
-  TimesIcon,
-  UserCircleIcon,
-} from '@patternfly/react-icons';
+  CoolCopyIcon,
+  CoolPencilIcon,
+  CoolThumbsDownIcon,
+  CoolThumbsUpIcon,
+} from './coolicons';
 import {
+  ANSWER_STREAM_STEP_ID,
+  ASSISTANT_TASK_MODES,
+  ASSISTANT_TYPEWRITER_CHARS,
+  ASSISTANT_TYPEWRITER_INTERVAL_MS,
+  CLUSTER_SUMMARY_REFRESH_MS,
+  DEFAULT_AIOPS_EXECUTION_MODE,
+  FAILED_TOOL_STATUSES,
+  GATEWAY_PREP_STEP_ID,
+  GATEWAY_PREP_TOOLS,
+  HISTORY_DRAWER_WIDTH,
+  MAX_RECENT_CONTEXT_MESSAGES,
+  MIN_STOP_BUTTON_VISIBLE_MS,
+  RCA_CONTEXT_STEP_ID,
+  RCA_PLAN_STEP_ID,
+  RESPONSE_WAIT_STEP_ID,
+  RUN_LOOP_STEP_ID,
+  SCROLL_BOTTOM_THRESHOLD_PX,
+  STORED_MESSAGE_FEEDBACK_KEY,
+} from './assistant.constants';
+import {
+  actionRecordInlineKey,
+  actionRecordsForMatchedCandidates,
+  groupActionRecordsByCandidateId,
+  highestLifecycleRecordForPlanDigest,
+  latestAnswerActionRecords,
+} from './assistant.actionDisplay';
+import { dedupeActionCandidates } from './assistant.actionCandidates';
+import { TASK_MODE_EMPTY_COPY, UI_COPY } from './assistant.copy';
+import { useAssistantConversations } from './assistant.conversations';
+import {
+  buildEvidenceCopyText,
+  buildEvidenceFooter,
+} from './assistant.evidence';
+import {
+  actionAnchorForMessageIndex,
+  conversationActionRefFromRecord,
+  findPlanByDigest,
+  getApprovalId,
+  getApprovalPlanDigest,
+  getPlanDigest,
+  getRecordName,
+  getRecordSpecMap,
+  getRecordTargetLabel,
+  isReviewOnlyActionRecord,
+} from './assistant.actionRecords';
+import {
+  canUseActionExecution,
+  canUseUnrestrictedCommands,
+  executionModeAllowsActions,
+  getAiopsRecordAction,
+  getActionExecutionDisabledReason,
+} from './assistant.actionState';
+import { getClusterHost } from './assistant.insightRailHelpers';
+import {
+  createRunId,
+  formatHistoryTime,
+  languageLocale,
+} from './assistant.storage';
+import {
+  conversationActionRefFromCandidate,
+  groupActionRefsByCandidateId,
+  mergeConversationActionRefs,
+  pendingActionCandidatesForRefs,
+  sortConversationActionRefsForDisplay,
+  targetKeyFromParts,
+} from './assistant.sessionActions';
+import {
+  buildToolPlanFooter,
+} from './assistant.toolPlan';
+import { filesFromClipboardData, isAcceptedImageFile } from './assistant.uploadFiles';
+import { useAssistantUploads } from './assistant.uploads';
+import {
+  stripDefaultEvidenceAppendix,
+} from './assistant.render';
+import type {
+  AiopsExecutionMode,
+  AiopsRecordAction,
+  AiopsRecordView,
+  AssistantLauncherProps,
+  AssistantTaskMode,
+  ConversationActionRef,
+  ConversationHistoryItem,
+  EvidenceFooter,
+  HistoryPanelView,
+  LightspeedStatusUpdate,
+  Message,
+  PanelResizeDirection,
+  ProgressStatus,
+  ProgressStep,
+  RunStatusEvent,
+  ToolPlanFooter,
+  ToolStreamEvent,
+  UiLanguage,
+} from './assistant.types';
+import {
+  type AiopsActionCandidate,
   type AiopsRecord,
   type AiopsRuntimeStatus,
+  type AuthSubject,
   type ChatContextMessage,
+  type ChatFeedbackPayload,
   type ClusterSummary,
   type ImageAttachment,
   approveActionPlan,
+  createActionCandidatePlan,
   createActionPlan,
   executeApprovedAction,
+  fetchActionCandidates,
   fetchAiopsStatus,
   fetchClusterSummary,
+  fetchConsoleUserSubject,
+  rejectActionPlan,
+  submitChatFeedback,
   streamChat,
 } from '../services/aiGateway';
+import { redactSensitiveText } from '../utils/evidenceDisplay';
+import aiopsIcon from '../assets/aiops_icon.svg';
 import './assistant.css';
 
-const QUICK_PROMPTS = [
-  {
-    icon: <ServerIcon />,
-    label: 'Node 상태',
-    prompt: '현재 클러스터 노드 상태를 요약하고 이상 징후가 있으면 알려줘.',
-  },
-  {
-    icon: <ExclamationTriangleIcon />,
-    label: '최근 경고',
-    prompt:
-      '최근 OpenShift 경고와 우선 확인할 항목을 실제 근거와 추가 확인 필요 항목으로 구분해서 정리해줘.',
-  },
-  {
-    icon: <TerminalIcon />,
-    label: '조치 절차',
-    prompt: '현재 화면 기준으로 안전한 확인 절차를 단계별로 제안해줘.',
-  },
-  {
-    icon: <ShieldAltIcon />,
-    label: '승인 실행',
-    prompt:
-      '현재 화면의 대상에 대해 가능한 AIOps 조치 후보, 승인 필요 여부, 실행 전 검증 조건을 정리해줘.',
-  },
-];
+const conversationHistoryMergeFns = {
+  actionRefs: mergeConversationActionRefs,
+} as const;
 
-type Message = {
-  role: 'user' | 'assistant' | 'system';
-  attachments?: ImageAttachment[];
-  content: string;
-  progressSteps?: ProgressStep[];
-};
-
-type AiopsExecutionMode = 'read-only' | 'execute' | 'unrestricted';
-
-type ProgressStatus = 'running' | 'completed' | 'failed';
-
-type ProgressStep = {
-  id: string;
-  name: string;
-  title: string;
-  status: ProgressStatus;
-  startedAt: number;
-  detail?: string;
-  elapsedMs?: number;
-  endedAt?: number;
-  serverName?: string;
-  summary?: string;
-};
-
-type ToolStreamEvent = {
-  type: 'tool_call' | 'tool_result';
-  name: string;
-  id?: string;
-  args?: unknown;
-  detail?: string;
-  result?: unknown;
-  serverName?: string;
-  status?: string;
-  summary?: string;
-};
-
-type RunStatusEvent = {
-  type: 'run_status';
-  elapsedMs?: number;
-  message: string;
-  runId?: string;
-  stage: string;
-};
-
-const URL_PATTERN = /(https?:\/\/[^\s]+)/g;
-const MARKDOWN_LINK_PATTERN = /^\[(.+)\]\((https?:\/\/[^)]+)\)$/;
-const INLINE_PATTERN = /(\[[^\n]+\]\(https?:\/\/[^)]+\)|\*\*[^*]+\*\*|`[^`]+`|https?:\/\/[^\s]+)/g;
-const FAILED_TOOL_STATUSES = new Set(['error', 'failed', 'failure']);
-const ACCEPTED_IMAGE_MIME_TYPES = new Set(['image/gif', 'image/jpeg', 'image/png', 'image/webp']);
-const MAX_IMAGE_ATTACHMENTS = 4;
-const MAX_IMAGE_ATTACHMENT_BYTES = 2 * 1024 * 1024;
-const MAX_IMAGE_ATTACHMENT_TOTAL_BYTES = 6 * 1024 * 1024;
-const MAX_RECENT_CONTEXT_MESSAGES = 8;
-const CLUSTER_SUMMARY_REFRESH_MS = 10 * 1000;
-const DEFAULT_AIOPS_EXECUTION_MODE: AiopsExecutionMode = 'unrestricted';
-const ASSISTANT_TYPEWRITER_INTERVAL_MS = 16;
-const GATEWAY_PREP_TOOLS = new Set(['access_check', 'attachment_check']);
-const GATEWAY_PREP_STEP_ID = 'gateway-request-prep';
-const RUN_LOOP_STEP_ID = 'assistant-run-loop';
-const RESPONSE_WAIT_STEP_ID = 'assistant-response-wait';
-const ANSWER_STREAM_STEP_ID = 'assistant-answer-stream';
-const TOOL_LABELS: Record<string, string> = {
-  access_check: '접근 권한 확인',
-  audit_record: '감사 기록',
-  attachment_check: '이미지 첨부 확인',
-  configuration_view: '클러스터 설정 조회',
-  evidence_ref: '증거 참조 기록',
-  events_list: '이벤트 조회',
-  execute_instant_query: '현재 메트릭 조회',
-  execute_range_query: '기간 메트릭 조회',
-  get_alerts: 'OpenShift 경고 조회',
-  get_label_names: '메트릭 라벨 조회',
-  get_label_values: '메트릭 값 조회',
-  get_series: '메트릭 시리즈 조회',
-  get_silences: '알림 침묵 조회',
-  get_resources: '리소스 목록 조회',
-  helm_list: 'Helm 릴리스 조회',
-  list_metrics: '메트릭 목록 조회',
-  list_resources: '리소스 목록 조회',
-  namespaces_list: '네임스페이스 조회',
-  nodes_log: '노드 로그 조회',
-  nodes_stats_summary: '노드 상세 사용량 조회',
-  nodes_top: '노드 사용량 조회',
-  natural_action_execute: '자연어 조치 실행',
-  natural_action_followup: '후속 조치 실행',
-  natural_action_plan: '자연어 조치 계획 생성',
-  natural_action_unresolved: '조치 대상 확인',
-  pod_count_deployment_lookup: 'Deployment 조회',
-  pod_count_investigation: 'Pod 개수 결과',
-  pod_count_pod_lookup: 'Pod 목록 조회',
-  pod_count_scope_resolve: '조회 범위 결정',
-  pod_count_selector_match: 'Pod 매칭 계산',
-  pods_get: 'Pod 상세 조회',
-  pods_list: 'Pod 목록 조회',
-  pods_list_in_namespace: 'Namespace Pod 조회',
-  pods_log: 'Pod 로그 조회',
-  pods_top: 'Pod 사용량 조회',
-  projects_list: '프로젝트 조회',
-  resources_get: '리소스 상세 조회',
-  resources_list: '리소스 목록 조회',
-  policy_check: '정책 확인',
-  product_access_review: '제품 접근 권한 확인',
-  security_boundary: '보안 경계 확인',
-  show_timeseries: '시계열 차트 준비',
-  subject_review: '사용자 주체 확인',
-  vision_analysis: '이미지 분석',
-};
-const PREP_SUBTASKS = [
-  {
-    detail: 'Console UserToken과 요청 본문을 확인한 뒤 Lightspeed로 전달합니다.',
-    label: '요청 확인',
-    toolName: 'access_check',
-  },
-  {
-    detail: '첨부 이미지 형식과 크기를 검증한 뒤 메타데이터만 Lightspeed 컨텍스트에 포함합니다.',
-    label: '첨부 확인',
-    toolName: 'attachment_check',
-  },
-];
-const RESPONSE_WAIT_PHASES = [
-  {
-    activity: 'Gateway가 OLS streaming endpoint로 요청을 전달했습니다.',
-    title: 'OLS 질의 전달',
-  },
-  {
-    activity: 'OpenShift Lightspeed가 UserToken 기준으로 질의를 처리합니다.',
-    title: 'Lightspeed 처리',
-  },
-  {
-    activity: 'Lightspeed에서 필요한 도구 호출 또는 답변 생성을 기다립니다.',
-    title: '응답 준비',
-  },
-  {
-    activity: 'Lightspeed 응답 스트림을 브라우저로 중계할 준비를 합니다.',
-    title: '답변 스트림 준비',
-  },
-];
-
-const getMessageLabel = (role: Message['role']): string => {
-  if (role === 'user') {
-    return '사용자';
+const matchActionCandidatesForMessage = (
+  content: string,
+  candidates: AiopsActionCandidate[],
+): AiopsActionCandidate[] => {
+  const cleanupClarification = /정리 대상 범위 확인|범위가 아직 넓습니다|이 범위\(.+\)로 정리 검토를 진행할까요|범위를 확인하면/i.test(
+    content,
+  );
+  if (cleanupClarification) {
+    return [];
   }
 
-  if (role === 'system') {
-    return '시스템';
+  const cleanupReviewAnswer = /테스트 Pod 정리 검토|정리 검토 후보/.test(content);
+  if (cleanupReviewAnswer) {
+    const cleanupMatches = candidates.filter((candidate) => {
+      const sourceType = String(candidate.sourceType || '');
+      const targetName = candidate.target?.name;
+      const namespace = candidate.target?.namespace;
+      return Boolean(
+        /cleanup_review/i.test(sourceType) &&
+          ((targetName && content.includes(targetName)) ||
+            (namespace && content.includes(namespace))),
+      );
+    });
+    return dedupeActionCandidates(cleanupMatches);
   }
 
-  return 'AI Assistant';
+  const matched = candidates.filter((candidate) => {
+    const targetName = candidate.target?.name;
+    const namespace = candidate.target?.namespace;
+    return Boolean(
+      (targetName && content.includes(targetName)) ||
+        (namespace && content.includes(namespace)),
+    );
+  });
+  return dedupeActionCandidates(matched);
 };
 
-const MessageIcon: React.FC<{ role: Message['role'] }> = ({ role }) => {
-  if (role === 'user') {
-    return <UserCircleIcon />;
-  }
-
-  if (role === 'system') {
-    return <ExclamationCircleIcon />;
-  }
-
-  return <RobotIcon />;
-};
-
-const normalizeToolName = (name: string): string =>
-  name
+const draftExecutionMode = (pageContext?: Record<string, unknown>): AiopsExecutionMode | null => {
+  const value = String(pageContext?.aiopsExecutionMode ?? '')
     .trim()
-    .toLowerCase()
-    .replace(/[\s-]+/g, '_');
-
-const formatToolTitle = (name: string): string => {
-  const normalizedName = normalizeToolName(name);
-
-  if (TOOL_LABELS[normalizedName]) {
-    return TOOL_LABELS[normalizedName];
+    .toLowerCase();
+  if (
+    value === 'read-only' ||
+    value === 'read_only' ||
+    value === 'evidence-check' ||
+    value === 'evidence_check'
+  ) {
+    return 'read-only';
   }
-
-  return normalizedName
-    .split(/[_\s-]+/)
-    .filter(Boolean)
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(' ');
+  if (value === 'execute' || value === 'unrestricted') {
+    return value;
+  }
+  return null;
 };
 
-const formatDuration = (milliseconds: number): string => {
-  const safeMilliseconds = Math.max(0, milliseconds);
+const aiopsActionErrorMessage = (error: unknown): string => {
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'string'
+        ? error
+        : JSON.stringify(error ?? '');
+  const text = raw.trim();
+  const lower = text.toLowerCase();
 
-  if (safeMilliseconds < 1000) {
-    return `${Math.max(1, Math.round(safeMilliseconds))}ms`;
+  if (/digest|expectedplandigest|mismatch|does not match/.test(lower)) {
+    return '조치 계획 검증값이 현재 기록과 맞지 않습니다. 최신 상태로 다시 조회한 뒤 계획을 다시 만들어 주세요.';
+  }
+  if (/expired|ttl|stale/.test(lower)) {
+    return '조치 계획 또는 승인 토큰이 만료되었습니다. 같은 대상에 대해 새 계획을 만들어야 합니다.';
+  }
+  if (/forbidden|403|rbac|access|permission|ssar|denied/.test(lower)) {
+    return '현재 사용자 권한으로는 이 조치를 실행할 수 없습니다. 대상 리소스 권한과 승인자를 확인해 주세요.';
+  }
+  if (/not found|404|target.*missing|target.*unavailable/.test(lower)) {
+    return '대상 리소스를 찾지 못했습니다. 네임스페이스와 리소스 이름이 최신인지 확인해 주세요.';
+  }
+  if (/disabled|capability|executor|mutation.*disabled|mutations.*disabled/.test(lower)) {
+    return '게이트웨이 실행 기능이 꺼져 있어 실제 변경을 보낼 수 없습니다. 실행 기능과 Action Executor 설정을 확인해 주세요.';
+  }
+  if (/already.*used|이미.*사용|이미.*실행|이미.*검토 기록/.test(lower)) {
+    return '이 승인은 이미 실행 또는 검토 기록에 사용됐습니다. 실행 기록을 확인해 주세요.';
+  }
+  if (/not approved|승인 완료 상태가 아닌/.test(lower)) {
+    return '승인 완료 상태가 아닌 기록입니다. 새 Action Plan을 다시 생성해 주세요.';
+  }
+  if (/separation of duties|same.*approver|requester and approver|요청자와 승인자/.test(lower)) {
+    return '승인 정책상 요청자와 승인자가 달라야 합니다. 다른 운영자 계정으로 승인하거나 새 승인 절차를 시작해 주세요.';
+  }
+  if (/conflict|409/.test(lower)) {
+    return '현재 화면의 계획/승인 상태와 서버 기록이 맞지 않습니다. 새로고침 후 같은 대상의 Action Plan을 다시 확인해 주세요.';
+  }
+  if (/failed|error|exception|timeout/.test(lower)) {
+    return '조치 요청 처리 중 오류가 발생했습니다. 잠시 후 다시 시도하거나 실행 기록에서 원문 오류를 확인해 주세요.';
   }
 
-  const totalSeconds = Math.round(safeMilliseconds / 1000);
-
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-
-  if (minutes > 0) {
-    return `${minutes}분 ${seconds}초`;
-  }
-
-  return `${seconds}초`;
+  return text || 'AIOps 조치 요청을 완료하지 못했습니다.';
 };
 
-const getTypewriterChunkSize = (pendingText: string): number => {
-  const length = Array.from(pendingText).length;
+const flushReactSync = (callback: () => void) => {
+  const flushSync = (ReactDOM as unknown as { flushSync?: (syncCallback: () => void) => void })
+    .flushSync;
 
-  if (length > 1200) {
-    return 80;
+  if (flushSync) {
+    flushSync(callback);
+    return;
   }
-  if (length > 600) {
-    return 48;
-  }
-  if (length > 240) {
-    return 24;
-  }
-  if (length > 80) {
-    return 10;
-  }
-  return 3;
+
+  callback();
 };
 
-const formatFileSize = (size: number): string => {
-  if (size < 1024) {
-    return `${size} B`;
-  }
+type AiopsRuntimeRecordUpdates = Partial<AiopsRuntimeStatus['spec']['records']>;
 
-  if (size < 1024 * 1024) {
-    return `${(size / 1024).toFixed(1)} KB`;
+const mergeAiopsRecordList = (
+  current: AiopsRecord[] | undefined,
+  incoming: AiopsRecord[] | undefined,
+  replaceExisting = true,
+): AiopsRecord[] => {
+  if (!incoming?.length) {
+    return current ?? [];
   }
-
-  return `${(size / (1024 * 1024)).toFixed(1)} MB`;
+  const next = [...(current ?? [])];
+  incoming.forEach((record) => {
+    const recordName = getRecordName(record);
+    const existingIndex = recordName
+      ? next.findIndex((item) => getRecordName(item) === recordName)
+      : -1;
+    if (existingIndex >= 0) {
+      if (replaceExisting) {
+        next[existingIndex] = record;
+      }
+    } else {
+      next.unshift(record);
+    }
+  });
+  return next;
 };
 
-const createRunId = (): string =>
-  `run-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+const mergeAiopsRecordUpdates = (
+  current: AiopsRuntimeRecordUpdates,
+  incoming: AiopsRuntimeRecordUpdates,
+  replaceExisting = true,
+): AiopsRuntimeRecordUpdates => ({
+  ...current,
+  actionProposals: mergeAiopsRecordList(
+    current.actionProposals,
+    incoming.actionProposals,
+    replaceExisting,
+  ),
+  approvalDecisions: mergeAiopsRecordList(
+    current.approvalDecisions,
+    incoming.approvalDecisions,
+    replaceExisting,
+  ),
+  diagnosticRequests: mergeAiopsRecordList(
+    current.diagnosticRequests,
+    incoming.diagnosticRequests,
+    replaceExisting,
+  ),
+  executionRecords: mergeAiopsRecordList(
+    current.executionRecords,
+    incoming.executionRecords,
+    replaceExisting,
+  ),
+  sealedActionPlans: mergeAiopsRecordList(
+    current.sealedActionPlans,
+    incoming.sealedActionPlans,
+    replaceExisting,
+  ),
+  auditRecords: mergeAiopsRecordList(current.auditRecords, incoming.auditRecords, replaceExisting),
+  chatFeedback: mergeAiopsRecordList(current.chatFeedback, incoming.chatFeedback, replaceExisting),
+  chatTranscripts: mergeAiopsRecordList(
+    current.chatTranscripts,
+    incoming.chatTranscripts,
+    replaceExisting,
+  ),
+});
 
-const getAttachmentPreviewUrl = (attachment: ImageAttachment): string =>
-  `data:${attachment.mimeType};base64,${attachment.data}`;
+const mergeAiopsRecordsIntoStatus = (
+  status: AiopsRuntimeStatus,
+  updates: AiopsRuntimeRecordUpdates,
+  replaceExisting = true,
+): AiopsRuntimeStatus => {
+  const current = status.spec.records;
+  return {
+    ...status,
+    spec: {
+      ...status.spec,
+      records: {
+        ...current,
+        ...mergeAiopsRecordUpdates(current, updates, replaceExisting),
+      },
+    },
+  };
+};
+
+const createPendingAiopsStatus = (): AiopsRuntimeStatus => ({
+  spec: {
+    capabilities: {
+      actionExecutorConfigured: false,
+      diagnosticsControllerConfigured: false,
+      diagnosticsEnabled: false,
+      mutationsEnabled: true,
+      rag: {
+        accessPath: 'gateway-only',
+        aclRequired: true,
+        backendType: 'pgvector',
+        collection: 'komsco-aiops-runbooks',
+        directDatabaseAccess: false,
+        embeddingModel: 'not_configured',
+        endpointConfigured: false,
+        reason: 'RAG status is pending until the gateway status call completes.',
+        requiredMetadata: [
+          'documentId',
+          'sourceUri',
+          'sourceType',
+          'checksum',
+          'version',
+          'aclGroups',
+        ],
+        status: 'pending',
+        vectorDimensions: 0,
+      },
+      recordStoreEnabled: false,
+      unrestrictedCommandsEnabled: true,
+    },
+    safetyContract: {
+      adapterStatus: [],
+      allowedReadOnlyVerbs: ['get', 'list', 'watch'],
+      capabilityGates: {},
+      evidenceStatus: [],
+      forbiddenActions: [
+        'create',
+        'update',
+        'patch',
+        'delete',
+        'exec',
+        'portforward',
+        'restart',
+        'scale',
+        'rollout',
+      ],
+      mode: 'controlled_execution',
+      product: {
+        mission: 'Evidence-first OpenShift operations assistant',
+      mode: 'evidence_first_execution',
+        name: 'AIOps for OCP',
+      },
+      rcaContextStatus: {
+        latestContext: null,
+        source: 'chat_stream',
+        status: 'waiting_for_first_question',
+      },
+      toolPlanStatus: {
+        latestRuntimePlan: null,
+        source: 'deterministic_gateway_planner',
+        status: 'waiting_for_first_question',
+      },
+    },
+    records: {
+      actionProposals: [],
+      approvalDecisions: [],
+      diagnosticRequests: [],
+      executionRecords: [],
+      sealedActionPlans: [],
+    },
+  },
+});
 
 const RESOURCE_KIND_BY_ROUTE_SEGMENT: Record<string, string> = {
   buildconfigs: 'BuildConfig',
@@ -392,31 +518,6 @@ const buildConsolePageContext = (): Record<string, unknown> => {
   return context;
 };
 
-const readImageAttachment = (file: File): Promise<ImageAttachment> =>
-  new Promise((resolve, reject) => {
-    const reader = new FileReader();
-
-    reader.onerror = () => reject(new Error(`${file.name} 파일을 읽을 수 없습니다.`));
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const [, data = ''] = result.split(',');
-
-      if (!data) {
-        reject(new Error(`${file.name} 파일 데이터가 비어 있습니다.`));
-        return;
-      }
-
-      resolve({
-        data,
-        id: `img-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
-        mimeType: file.type,
-        name: file.name,
-        size: file.size,
-      });
-    };
-    reader.readAsDataURL(file);
-  });
-
 const stringifyDetail = (value: unknown): string => {
   if (value === undefined || value === null) {
     return '';
@@ -451,7 +552,7 @@ const getToolSummary = (event: ToolStreamEvent): string => {
   }
 
   if (event.type === 'tool_call') {
-    return event.serverName ? `${event.serverName} 도구 호출` : '도구 호출';
+    return `${formatToolTitle(event.name)} 시작`;
   }
 
   return event.status ? `상태: ${event.status}` : '도구 실행 완료';
@@ -467,6 +568,145 @@ const findLastAssistantIndex = (messages: Message[]): number => {
   return -1;
 };
 
+const setLastAssistantContentIfEmpty = (messages: Message[], content: string): Message[] => {
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0 || messages[assistantIndex].content.trim()) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    content,
+    evidenceFooter: undefined,
+    timestamp: next[assistantIndex].timestamp ?? Date.now(),
+  };
+
+  return next;
+};
+
+const markLastAssistantStreaming = (messages: Message[], streaming: boolean): Message[] => {
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    streaming,
+    timestamp: next[assistantIndex].timestamp ?? Date.now(),
+  };
+
+  return next;
+};
+
+const attachEvidenceFooterToLastAssistant = (
+  messages: Message[],
+  evidenceFooter: EvidenceFooter | undefined,
+): Message[] => {
+  if (!evidenceFooter) {
+    return messages;
+  }
+
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    evidenceFooter,
+  };
+
+  return next;
+};
+
+const attachToolPlanToLastAssistant = (
+  messages: Message[],
+  toolPlan: ToolPlanFooter | undefined,
+): Message[] => {
+  if (!toolPlan) {
+    return messages;
+  }
+
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    toolPlan,
+  };
+
+  return next;
+};
+
+const markLastAssistantFallback = (
+  messages: Message[],
+  gatewayContextDigest?: string,
+): Message[] => {
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    answerSource: 'gateway_fallback',
+    fallbackAnswer: true,
+    gatewayContextDigest: gatewayContextDigest || next[assistantIndex].gatewayContextDigest,
+  };
+
+  return next;
+};
+
+const markLastAssistantSource = (
+  messages: Message[],
+  answerSource: NonNullable<Message['answerSource']>,
+  gatewayContextDigest?: string,
+): Message[] => {
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    answerSource,
+    gatewayContextDigest: gatewayContextDigest || next[assistantIndex].gatewayContextDigest,
+  };
+
+  return next;
+};
+
+const markLastAssistantAnswerContract = (
+  messages: Message[],
+  answerContract?: string,
+): Message[] => {
+  if (!answerContract) {
+    return messages;
+  }
+
+  const assistantIndex = findLastAssistantIndex(messages);
+  if (assistantIndex < 0) {
+    return messages;
+  }
+
+  const next = [...messages];
+  next[assistantIndex] = {
+    ...next[assistantIndex],
+    answerContract,
+  };
+
+  return next;
+};
+
 const buildRecentContextMessages = (messages: Message[]): ChatContextMessage[] =>
   messages
     .filter((message) => message.content.trim())
@@ -476,1414 +716,1137 @@ const buildRecentContextMessages = (messages: Message[]): ChatContextMessage[] =
       content: message.content.slice(0, 4000),
     }));
 
-const getElapsedMs = (step: ProgressStep): number => {
-  if (step.status === 'running') {
-    return Date.now() - step.startedAt;
+const formatMessageTime = (timestamp: number | undefined, language: UiLanguage): string => {
+  if (!timestamp) {
+    return '';
   }
 
-  return step.elapsedMs ?? (step.endedAt ?? step.startedAt) - step.startedAt;
+  return new Intl.DateTimeFormat(languageLocale(language), {
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(new Date(timestamp));
 };
 
-const isResponseWaitStep = (step: ProgressStep): boolean =>
-  step.id.startsWith(RESPONSE_WAIT_STEP_ID);
+const getAssistantConnectionState = (
+  summary: ClusterSummary | null,
+  summaryLoading: boolean,
+  summaryError: string,
+  status: AiopsRuntimeStatus | null,
+  statusError: string,
+): { label: string; tone: 'connected' | 'danger' | 'pending' } => {
+  if (summaryError || statusError) {
+    return {
+      label: 'Gateway 또는 cluster 상태 확인 필요',
+      tone: 'danger',
+    };
+  }
 
-const isAnswerStreamStep = (step: ProgressStep): boolean => step.id === ANSWER_STREAM_STEP_ID;
+  if (summary && status) {
+    return {
+      label: `${summary.apiUrl || 'console proxy'} · Gateway 연결됨`,
+      tone: 'connected',
+    };
+  }
 
-const getResponseWaitMessageIndex = (startedAt: number): number => {
-  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-
-  return Math.min(RESPONSE_WAIT_PHASES.length - 1, Math.floor(elapsedSeconds / 3));
-};
-
-const getResponseWaitMessage = (startedAt: number): string => {
-  const phase = RESPONSE_WAIT_PHASES[getResponseWaitMessageIndex(startedAt)];
-
-  return `${phase.title} 중`;
-};
-
-const cleanMarkdownLabel = (label: string): string =>
-  label
-    .replace(/\\(\[|\])/g, '$1')
-    .replace(/\s+/g, ' ')
-    .trim();
-
-const parseMarkdownLink = (line: string): { href: string; label: string } | null => {
-  const match = line.match(MARKDOWN_LINK_PATTERN);
-
-  if (!match) {
-    return null;
+  if (summary || status) {
+    return {
+      label: `${summary?.apiUrl || 'cluster'} · 연결 일부 확인됨`,
+      tone: 'pending',
+    };
   }
 
   return {
-    href: match[2].replace(/[),.;]+$/, ''),
-    label: cleanMarkdownLabel(match[1]),
+    label: summaryLoading ? '연결 확인 중' : 'Gateway 연결 대기',
+    tone: 'pending',
   };
 };
 
-const trimIndentedCodeLine = (line: string): string => line.replace(/^( {4}|\t)/, '');
+const approvalRecordWithExecutedStatus = (
+  approval: AiopsRecordView,
+  execution: AiopsRecordView,
+): AiopsRecordView => {
+  const spec = getRecordSpecMap(approval);
+  const decision =
+    spec.approvalDecision && typeof spec.approvalDecision === 'object'
+      ? (spec.approvalDecision as Record<string, unknown>)
+      : undefined;
 
-const isCommandLikeLine = (line: string): boolean =>
-  /^(#|oc\s+|kubectl\s+|helm\s+|etcdctl\s+|curl\s+|podman\s+|docker\s+|jq\s+|grep\s+|watch\s+|export\s+)/.test(
-    line.trim(),
-  );
-
-const collectIndentedBlock = (lines: string[], startIndex: number): string[] => {
-  const block: string[] = [];
-  let index = startIndex;
-
-  while (index < lines.length) {
-    const candidate = lines[index];
-    if (!/^( {4}|\t)/.test(candidate) || !candidate.trim()) {
-      break;
-    }
-
-    block.push(trimIndentedCodeLine(candidate));
-    index += 1;
+  if (!decision) {
+    return approval;
   }
 
-  return block;
+  return {
+    ...approval,
+    spec: {
+      ...spec,
+      approvalDecision: {
+        ...decision,
+        executedAt: execution.metadata?.createdAt ?? new Date().toISOString(),
+        status: 'executed',
+      },
+    },
+  };
 };
 
-const renderCodeBlock = (lines: string[], key: string, language?: string): React.ReactNode => {
-  const code = lines.join('\n').trimEnd();
+type MessageFeedbackChoice = 'up' | 'down';
 
-  return (
-    <pre
-      className="komsco-ai__formatted-code-block"
-      data-language={language || undefined}
-      key={key}
-    >
-      <code>{code}</code>
-      <button
-        aria-label="명령 복사"
-        className="komsco-ai__code-copy"
-        onClick={() => {
-          if (navigator.clipboard) {
-            void navigator.clipboard.writeText(code);
-          }
-        }}
-        type="button"
-      >
-        <ClipboardIcon />
-      </button>
-    </pre>
-  );
+type MessageActionFooterProps = {
+  copied: boolean;
+  copiedLabel: string;
+  copyLabel: string;
+  feedback?: MessageFeedbackChoice;
+  feedbackComment?: string;
+  language: UiLanguage;
+  onCopy: () => void;
+  onEditForResend?: () => void;
+  onFeedback?: (feedback: MessageFeedbackChoice) => void;
+  role: Message['role'];
 };
 
-const getStepActivity = (step: ProgressStep): string => {
-  if (step.status === 'failed') {
-    return '오류 확인 필요';
-  }
-
-  if (step.id === GATEWAY_PREP_STEP_ID) {
-    if (step.status === 'completed') {
-      return '요청 준비 완료';
-    }
-
-    const completedCount = PREP_SUBTASKS.filter((item) =>
-      step.detail?.includes(formatToolTitle(item.toolName)),
-    ).length;
-    const currentTask = PREP_SUBTASKS[Math.min(completedCount, PREP_SUBTASKS.length - 1)];
-
-    return `${currentTask.label} 중`;
-  }
-
-  if (isResponseWaitStep(step) && step.status === 'running') {
-    return getResponseWaitMessage(step.startedAt);
-  }
-
-  if (step.name === RUN_LOOP_STEP_ID) {
-    return step.status === 'running' ? step.summary || '장기 실행 루프 유지 중' : '실행 루프 완료';
-  }
-
-  if (isAnswerStreamStep(step)) {
-    return step.status === 'running' ? '본문을 실시간으로 수신하고 있습니다.' : '답변 생성 완료';
-  }
-
-  if (step.status === 'running') {
-    return step.summary || '도구 응답을 기다리는 중입니다.';
-  }
-
-  return step.summary || '완료';
-};
-
-const renderInlineText = (text: string, keyPrefix: string): React.ReactNode[] =>
-  text.split(INLINE_PATTERN).map((part, index) => {
-    const markdownLink = parseMarkdownLink(part);
-    if (markdownLink) {
-      return (
-        <a
-          className="komsco-ai__formatted-link"
-          href={markdownLink.href}
-          key={`${keyPrefix}-md-link-${index}`}
-          rel="noreferrer"
-          target="_blank"
-          title={markdownLink.href}
-        >
-          {markdownLink.label}
-        </a>
-      );
-    }
-
-    if (part.match(URL_PATTERN)) {
-      const href = part.replace(/[),.;]+$/, '');
-      const suffix = part.slice(href.length);
-
-      return (
-        <React.Fragment key={`${keyPrefix}-url-${index}`}>
-          <a className="komsco-ai__formatted-link" href={href} rel="noreferrer" target="_blank">
-            {href}
-          </a>
-          {suffix}
-        </React.Fragment>
-      );
-    }
-
-    if (part.startsWith('`') && part.endsWith('`')) {
-      return (
-        <code className="komsco-ai__formatted-code" key={`${keyPrefix}-code-${index}`}>
-          {part.slice(1, -1)}
-        </code>
-      );
-    }
-
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong className="komsco-ai__formatted-strong" key={`${keyPrefix}-strong-${index}`}>
-          {renderInlineText(part.slice(2, -2), `${keyPrefix}-strong-${index}`)}
-        </strong>
-      );
-    }
-
-    return <React.Fragment key={`${keyPrefix}-text-${index}`}>{part}</React.Fragment>;
-  });
-
-const renderAttachmentGrid = (
-  attachments: ImageAttachment[] | undefined,
-  keyPrefix: string,
-  onPreview: React.Dispatch<React.SetStateAction<ImageAttachment | null>>,
-): React.ReactNode => {
-  if (!attachments || attachments.length === 0) {
-    return null;
-  }
-
-  return (
-    <div className="komsco-ai__attachment-grid" key={`${keyPrefix}-attachments`}>
-      {attachments.map((attachment) => (
-        <button
-          aria-label={`${attachment.name} 크게 보기`}
-          className="komsco-ai__attachment-card"
-          key={attachment.id}
-          onClick={() => onPreview(attachment)}
-          title={`${attachment.name} 크게 보기`}
-          type="button"
-        >
-          <img
-            alt={attachment.name}
-            className="komsco-ai__attachment-image"
-            src={getAttachmentPreviewUrl(attachment)}
-          />
-          <div className="komsco-ai__attachment-meta">
-            <span className="komsco-ai__attachment-name">{attachment.name}</span>
-            <span className="komsco-ai__attachment-size">
-              {attachment.mimeType} · {formatFileSize(attachment.size)}
-            </span>
-          </div>
-        </button>
-      ))}
-    </div>
-  );
-};
-
-const renderFormattedContent = (
-  message: Message,
-  onPreviewAttachment: React.Dispatch<React.SetStateAction<ImageAttachment | null>>,
-): React.ReactNode => {
-  if (message.role === 'user') {
-    return (
-      <div className="komsco-ai__message-text">
-        {message.content && <div>{message.content}</div>}
-        {renderAttachmentGrid(message.attachments, 'message', onPreviewAttachment)}
-      </div>
-    );
-  }
-
-  const lines = message.content.split('\n');
-  const nodes: React.ReactNode[] = [];
-  let bulletItems: string[] = [];
-  let orderedItems: string[] = [];
-  let codeBlockLanguage = '';
-  let codeBlockLines: string[] = [];
-  let inCodeBlock = false;
-  let referenceItems: { href: string; label: string }[] = [];
-
-  const flushBullets = () => {
-    if (bulletItems.length === 0) {
-      return;
-    }
-
-    const listIndex = nodes.length;
-    nodes.push(
-      <ul className="komsco-ai__formatted-list" key={`list-${listIndex}`}>
-        {bulletItems.map((item, index) => (
-          <li className="komsco-ai__formatted-list-item" key={`list-${listIndex}-${index}`}>
-            {renderInlineText(item, `list-${listIndex}-${index}`)}
-          </li>
-        ))}
-      </ul>,
-    );
-    bulletItems = [];
-  };
-
-  const flushOrdered = () => {
-    if (orderedItems.length === 0) {
-      return;
-    }
-
-    const listIndex = nodes.length;
-    nodes.push(
-      <ol
-        className="komsco-ai__formatted-list komsco-ai__formatted-list--ordered"
-        key={`ordered-${listIndex}`}
-      >
-        {orderedItems.map((item, index) => (
-          <li className="komsco-ai__formatted-list-item" key={`ordered-${listIndex}-${index}`}>
-            {renderInlineText(item, `ordered-${listIndex}-${index}`)}
-          </li>
-        ))}
-      </ol>,
-    );
-    orderedItems = [];
-  };
-
-  const flushReferences = () => {
-    if (referenceItems.length === 0) {
-      return;
-    }
-
-    const referenceIndex = nodes.length;
-    nodes.push(
-      <div className="komsco-ai__reference-list" key={`references-${referenceIndex}`}>
-        {referenceItems.map((item, index) => (
-          <a
-            className="komsco-ai__reference-link"
-            href={item.href}
-            key={`references-${referenceIndex}-${index}`}
-            rel="noreferrer"
-            target="_blank"
-            title={item.href}
-          >
-            <span className="komsco-ai__reference-title">{item.label}</span>
-          </a>
-        ))}
-      </div>,
-    );
-    referenceItems = [];
-  };
-
-  const flushCodeBlock = () => {
-    if (!inCodeBlock && codeBlockLines.length === 0) {
-      return;
-    }
-
-    const codeIndex = nodes.length;
-    nodes.push(renderCodeBlock(codeBlockLines, `code-block-${codeIndex}`, codeBlockLanguage));
-    codeBlockLanguage = '';
-    codeBlockLines = [];
-    inCodeBlock = false;
-  };
-
-  const flushLists = () => {
-    flushBullets();
-    flushOrdered();
-  };
-
-  const flushAll = () => {
-    flushCodeBlock();
-    flushLists();
-    flushReferences();
-  };
-
-  const parseTableRow = (line: string): string[] =>
-    line
-      .replace(/^\|/, '')
-      .replace(/\|$/, '')
-      .split('|')
-      .map((cell) => cell.trim());
-
-  const isTableSeparator = (line: string): boolean =>
-    /^\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?$/.test(line);
-
-  for (let index = 0; index < lines.length; index += 1) {
-    let rawLine = lines[index];
-    let line = rawLine.trim();
-
-    if (line.startsWith('```')) {
-      if (inCodeBlock) {
-        flushCodeBlock();
-        continue;
+const messageActionLabels = (language: UiLanguage) =>
+  language === 'en'
+    ? {
+        copy: 'Copy',
+        copied: 'Copied',
+        dislike: 'Bad response',
+        edit: 'Edit and resend',
+        feedbackCommentSaved: 'Saved',
+        feedbackCommentSubmit: 'Save',
+        dislikeSaved: 'Needs work saved',
+        dislikeSelected: 'Needs work selected',
+        like: 'Good response',
+        likeSaved: 'Good response saved',
+        likeSelected: 'Good response selected',
       }
+    : {
+        copy: '복사',
+        copied: '복사됨',
+        dislike: '좋지 않은 답변',
+        edit: '수정해서 다시 보내기',
+        feedbackCommentSaved: '저장됨',
+        feedbackCommentSubmit: '저장',
+        dislikeSaved: '싫어요 저장됨',
+        dislikeSelected: '싫어요 선택됨',
+        like: '좋은 답변',
+        likeSaved: '좋아요 저장됨',
+        likeSelected: '좋아요 선택됨',
+      };
 
-      flushAll();
-      inCodeBlock = true;
-      codeBlockLanguage = line.replace(/^```/, '').trim();
-      continue;
-    }
+const feedbackCommentPlaceholder = (language: UiLanguage, feedback: MessageFeedbackChoice): string =>
+  language === 'en'
+    ? feedback === 'down'
+      ? 'Note what was wrong or confusing'
+      : 'Note what should stay this good'
+    : feedback === 'down'
+      ? '틀렸거나 불편한 점을 짧게 입력'
+      : '유지할 만한 좋은 점을 짧게 입력';
 
-    if (inCodeBlock) {
-      if (line === '`') {
-        flushCodeBlock();
-        continue;
-      }
-
-      codeBlockLines.push(rawLine);
-      continue;
-    }
-
-    if (/^( {4}|\t)/.test(rawLine) && line) {
-      const codeLines = collectIndentedBlock(lines, index);
-      if (codeLines.some(isCommandLikeLine)) {
-        flushAll();
-        nodes.push(renderCodeBlock(codeLines, `indented-code-${index}`));
-        index += codeLines.length - 1;
-        continue;
-      }
-
-      rawLine = trimIndentedCodeLine(rawLine);
-      line = rawLine.trim();
-    }
-
-    if (!line) {
-      flushAll();
-      continue;
-    }
-
-    if (line === '---') {
-      flushAll();
-      nodes.push(<div className="komsco-ai__formatted-divider" key={`divider-${index}`} />);
-      continue;
-    }
-
-    const nextLine = lines[index + 1]?.trim() ?? '';
-    if (line.includes('|') && isTableSeparator(nextLine)) {
-      flushAll();
-      const headers = parseTableRow(line);
-      const rows: string[][] = [];
-      let rowIndex = index + 2;
-
-      while (rowIndex < lines.length) {
-        const rowLine = lines[rowIndex].trim();
-        if (!rowLine || !rowLine.includes('|')) {
-          break;
-        }
-
-        rows.push(parseTableRow(rowLine));
-        rowIndex += 1;
-      }
-
-      nodes.push(
-        <div className="komsco-ai__table-wrap" key={`table-${index}`}>
-          <table className="komsco-ai__table">
-            <thead>
-              <tr>
-                {headers.map((header, headerIndex) => (
-                  <th key={`table-${index}-head-${headerIndex}`}>
-                    {renderInlineText(header, `table-${index}-head-${headerIndex}`)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, tableRowIndex) => (
-                <tr key={`table-${index}-row-${tableRowIndex}`}>
-                  {headers.map((_, cellIndex) => (
-                    <td key={`table-${index}-row-${tableRowIndex}-${cellIndex}`}>
-                      {renderInlineText(
-                        row[cellIndex] ?? '',
-                        `table-${index}-${tableRowIndex}-${cellIndex}`,
-                      )}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
-      );
-      index = rowIndex - 1;
-      continue;
-    }
-
-    const bullet = line.match(/^[-*]\s+(.+)$/);
-    if (bullet) {
-      flushOrdered();
-      flushReferences();
-      bulletItems.push(bullet[1]);
-      continue;
-    }
-
-    const ordered = line.match(/^\d+\.\s+(.+)$/);
-    if (ordered) {
-      flushBullets();
-      flushReferences();
-      orderedItems.push(ordered[1]);
-      continue;
-    }
-
-    const markdownReference = parseMarkdownLink(line);
-    if (markdownReference) {
-      flushLists();
-      referenceItems.push(markdownReference);
-      continue;
-    }
-
-    const reference = line.match(/^(.{2,120}?):\s+(https?:\/\/\S+)$/);
-    if (reference) {
-      flushLists();
-      referenceItems.push({
-        href: reference[2].replace(/[),.;]+$/, ''),
-        label: cleanMarkdownLabel(reference[1]),
-      });
-      continue;
-    }
-
-    flushAll();
-
-    if (line.startsWith('#')) {
-      nodes.push(
-        <div className="komsco-ai__formatted-heading" key={`heading-${index}`}>
-          {renderInlineText(line.replace(/^#+\s*/, ''), `heading-${index}`)}
-        </div>,
-      );
-      continue;
-    }
-
-    nodes.push(
-      <div className="komsco-ai__formatted-line" key={`line-${index}`}>
-        {renderInlineText(line, `line-${index}`)}
-      </div>,
-    );
+const readStoredMessageFeedback = (): ChatFeedbackPayload[] => {
+  if (typeof window === 'undefined') {
+    return [];
   }
 
-  flushAll();
-
-  flushCodeBlock();
-
-  return <div className="komsco-ai__formatted">{nodes}</div>;
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(STORED_MESSAGE_FEEDBACK_KEY) || '[]');
+    return Array.isArray(parsed) ? (parsed as ChatFeedbackPayload[]) : [];
+  } catch {
+    return [];
+  }
 };
 
-const getProgressSummary = (steps: ProgressStep[], active: boolean): string => {
-  const firstStartedAt = steps[0]?.startedAt ?? Date.now();
-  const lastEndedAt = steps.reduce(
-    (latest, step) => Math.max(latest, step.endedAt ?? step.startedAt),
-    firstStartedAt,
+const storedFeedbackKey = (payload: Pick<ChatFeedbackPayload, 'feedbackId' | 'messageId' | 'rating'>): string =>
+  payload.feedbackId || `${payload.messageId}:${payload.rating}`;
+
+const publicFeedbackAnswerContract = (message: Message): string | undefined => {
+  const contract = message.answerContract?.trim();
+  if (!contract) {
+    return undefined;
+  }
+
+  return /fixture|local/i.test(contract) ? 'v0281-gateway-answer-contract' : contract;
+};
+
+const publicFeedbackSource = (message: Message): NonNullable<Message['answerSource']> => {
+  if (message.answerSource) {
+    return message.answerSource;
+  }
+  if (message.fallbackAnswer) {
+    return 'gateway_fallback';
+  }
+  if (message.toolPlan || message.evidenceFooter) {
+    return 'gateway_direct';
+  }
+  return 'copilot_reply';
+};
+
+const writeStoredMessageFeedback = (payload: ChatFeedbackPayload): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+
+  const existing = readStoredMessageFeedback();
+  const payloadKey = storedFeedbackKey(payload);
+  const next = [
+    payload,
+    ...existing.filter((item) => storedFeedbackKey(item) !== payloadKey),
+  ].slice(0, 200);
+  window.localStorage.setItem(STORED_MESSAGE_FEEDBACK_KEY, JSON.stringify(next));
+};
+
+const removeStoredMessageFeedback = (messageId: string, rating?: MessageFeedbackChoice): void => {
+  if (typeof window === 'undefined') {
+    return;
+  }
+
+  const next = readStoredMessageFeedback().filter(
+    (item) => item.messageId !== messageId || (rating ? item.rating !== rating : false),
   );
-  const elapsedMs = (active ? Date.now() : lastEndedAt) - firstStartedAt;
-  const runningStep = steps.find((step) => step.status === 'running');
-
-  if (active && runningStep) {
-    return `${formatDuration(elapsedMs)} 동안 작업 중 · ${runningStep.title} · ${getStepActivity(
-      runningStep,
-    )}`;
-  }
-
-  return `${formatDuration(elapsedMs)} 동안 작업 완료`;
+  window.localStorage.setItem(STORED_MESSAGE_FEEDBACK_KEY, JSON.stringify(next));
 };
 
-const getStepElapsed = (step: ProgressStep): string => {
-  if (step.status === 'running') {
-    return formatDuration(getElapsedMs(step));
-  }
-
-  return formatDuration(getElapsedMs(step));
-};
-
-const expandProgressStep = (step: ProgressStep): ProgressStep[] => {
-  return [step];
-};
-
-const getDisplaySteps = (steps: ProgressStep[]): ProgressStep[] =>
-  steps
-    .flatMap(expandProgressStep)
-    .filter((step) => step.name !== RUN_LOOP_STEP_ID)
-    .filter(
-      (step) =>
-        !(isAnswerStreamStep(step) && step.status === 'completed' && getElapsedMs(step) < 300),
-    );
-
-const ProgressTimeline: React.FC<{ active: boolean; steps: ProgressStep[] }> = ({
-  active,
-  steps,
-}) => {
-  const displaySteps = getDisplaySteps(steps);
-
-  if (displaySteps.length === 0) {
-    return null;
-  }
-
-  return (
-    <details className="komsco-ai__progress" key={active ? 'active' : 'complete'} open={active}>
-      <summary className="komsco-ai__progress-summary">
-        <span className="komsco-ai__progress-toggle" aria-hidden="true" />
-        <span className="komsco-ai__progress-title">
-          {getProgressSummary(displaySteps, active)}
-        </span>
-      </summary>
-      <div className="komsco-ai__progress-list">
-        {displaySteps.map((step) => {
-          return (
-            <div
-              className={`komsco-ai__progress-step komsco-ai__progress-step--${step.status}`}
-              key={step.id}
-            >
-              <span
-                className={`komsco-ai__progress-status komsco-ai__progress-status--${step.status}`}
-                aria-hidden="true"
-              />
-              <span className="komsco-ai__progress-step-copy">
-                <span className="komsco-ai__progress-step-title">{step.title}</span>
-                <span className="komsco-ai__progress-step-separator" aria-hidden="true">
-                  ·
-                </span>
-                <span className="komsco-ai__progress-step-activity">{getStepActivity(step)}</span>
-              </span>
-              <span className="komsco-ai__progress-step-meta">{getStepElapsed(step)}</span>
-            </div>
-          );
-        })}
-      </div>
-    </details>
-  );
-};
-
-const formatSummaryTime = (updatedAt?: string): string => {
-  if (!updatedAt) {
-    return '수집 대기';
-  }
-
-  const date = new Date(updatedAt);
-  if (Number.isNaN(date.getTime())) {
-    return '수집됨';
-  }
-
-  return date.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-};
-
-const getNodePressureLabel = (node: ClusterSummary['nodes']['items'][number]): string => {
-  const pressures = [];
-  if (node.pressures.disk) {
-    pressures.push('Disk');
-  }
-  if (node.pressures.memory) {
-    pressures.push('Memory');
-  }
-  if (node.pressures.pid) {
-    pressures.push('PID');
-  }
-
-  return pressures.length > 0 ? `${pressures.join('/')} Pressure` : 'Pressure 없음';
-};
-
-const formatCpuUsage = (value?: string): string | null => {
-  if (!value) {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  const match = trimmed.match(/^(\d+(?:\.\d+)?)([a-zA-Z]*)$/);
-  if (!match) {
-    return trimmed;
-  }
-
-  const amount = Number(match[1]);
-  if (!Number.isFinite(amount)) {
-    return trimmed;
-  }
-
-  const unit = match[2];
-  const cores =
-    unit === 'n'
-      ? amount / 1_000_000_000
-      : unit === 'u'
-        ? amount / 1_000_000
-        : unit === 'm'
-          ? amount / 1_000
-          : amount;
-
-  if (cores >= 1) {
-    return `${cores.toFixed(cores >= 10 ? 0 : 1)} cores`;
-  }
-
-  return `${Math.max(1, Math.round(cores * 1000))} m`;
-};
-
-const formatMemoryUsage = (value?: string): string | null => {
-  if (!value) {
-    return null;
-  }
-
-  const trimmed = value.trim();
-  const match = trimmed.match(/^(\d+(?:\.\d+)?)([a-zA-Z]*)$/);
-  if (!match) {
-    return trimmed;
-  }
-
-  const amount = Number(match[1]);
-  if (!Number.isFinite(amount)) {
-    return trimmed;
-  }
-
-  const unitMultipliers: Record<string, number> = {
-    Ki: 1024,
-    Mi: 1024 ** 2,
-    Gi: 1024 ** 3,
-    Ti: 1024 ** 4,
-    K: 1000,
-    M: 1000 ** 2,
-    G: 1000 ** 3,
-    T: 1000 ** 4,
-    '': 1,
-  };
-  const multiplier = unitMultipliers[match[2]];
-  if (!multiplier) {
-    return trimmed;
-  }
-
-  const bytes = amount * multiplier;
-  const gib = bytes / 1024 ** 3;
-  if (gib >= 1) {
-    return `${gib.toFixed(gib >= 10 ? 1 : 2)} GiB`;
-  }
-
-  const mib = bytes / 1024 ** 2;
-  if (mib >= 1) {
-    return `${mib.toFixed(mib >= 10 ? 0 : 1)} MiB`;
-  }
-
-  return `${Math.round(bytes / 1024)} KiB`;
-};
-
-const formatNodeUsage = (node: ClusterSummary['nodes']['items'][number]): string => {
-  const cpu = formatCpuUsage(node.usage.cpu);
-  const memory = formatMemoryUsage(node.usage.memory);
-  if (!cpu && !memory) {
-    return getNodePressureLabel(node);
-  }
-
-  return `CPU ${cpu ?? '-'} · 메모리 ${memory ?? '-'}`;
-};
-
-const getOperatorIssueLabel = (summary: ClusterSummary): string => {
-  const issueCount = summary.operators.issues.length;
-  if (issueCount === 0) {
-    return 'Operator 정상';
-  }
-
-  return `Operator 이슈 ${issueCount}`;
-};
-
-const getClusterFaultCount = (summary: ClusterSummary): number =>
-  summary.operators.degraded + summary.operators.unavailable;
-
-const getContextHealthClass = (summary: ClusterSummary | null): string => {
-  if (!summary) {
-    return 'komsco-ai__context-pill--alert';
-  }
-
-  if (getClusterFaultCount(summary) > 0 || summary.nodes.notReady > 0) {
-    return 'komsco-ai__context-pill--danger';
-  }
-
-  if (summary.operators.progressing > 0) {
-    return 'komsco-ai__context-pill--alert';
-  }
-
-  return 'komsco-ai__context-pill--ok';
-};
-
-const getHealthTone = (summary: ClusterSummary | null): 'ok' | 'warn' | 'danger' | 'neutral' => {
-  if (!summary) {
-    return 'neutral';
-  }
-
-  if (summary.healthScore < 70 || getClusterFaultCount(summary) > 0 || summary.nodes.notReady > 0) {
-    return 'danger';
-  }
-
-  if (summary.healthScore < 90 || summary.operators.progressing > 0) {
-    return 'warn';
-  }
-
-  return 'ok';
-};
-
-const getOperatorTone = (
-  operator: ClusterSummary['operators']['issues'][number],
-): 'warn' | 'danger' => {
-  if (!operator.available || operator.degraded) {
-    return 'danger';
-  }
-
-  return 'warn';
-};
-
-const renderStatusTag = (
-  label: string,
-  tone: 'ok' | 'warn' | 'danger' | 'review' | 'neutral' = 'neutral',
-  title?: string,
-) => (
-  <span className={`komsco-ai__scope-tag komsco-ai__scope-tag--${tone}`} title={title}>
-    {label}
-  </span>
-);
-
-const canUseActionExecution = (status: AiopsRuntimeStatus | null): boolean =>
-  Boolean(
-    status?.spec.capabilities.mutationsEnabled &&
-      status.spec.capabilities.actionExecutorConfigured,
-  );
-
-const canUseUnrestrictedCommands = (status: AiopsRuntimeStatus | null): boolean =>
-  Boolean(status?.spec.capabilities.unrestrictedCommandsEnabled);
-
-const executionModeAllowsActions = (mode: AiopsExecutionMode): boolean =>
-  mode === 'execute' || mode === 'unrestricted';
-
-const getExecutionModeLabel = (mode: AiopsExecutionMode): string => {
-  if (mode === 'unrestricted') {
-    return 'UI 실험 무제한';
-  }
-  if (mode === 'execute') {
-    return 'UI 실행 가능';
-  }
-  return 'UI 읽기 전용';
-};
-
-const getExecutionModeTone = (mode: AiopsExecutionMode): 'ok' | 'review' | 'danger' => {
-  if (mode === 'unrestricted') {
-    return 'danger';
-  }
-  if (mode === 'execute') {
-    return 'review';
-  }
-  return 'ok';
-};
-
-const getComposerModeLabel = (mode: AiopsExecutionMode): string => {
-  if (mode === 'unrestricted') {
-    return '실험 무제한 · 자연어 즉시 실행';
-  }
-  if (mode === 'execute') {
-    return '실행 가능 · 승인 후 변경 수행';
-  }
-  return '읽기 전용 · 조치 계획/실행 차단';
-};
-
-const renderExecutionModeToggle = (
-  executionMode: AiopsExecutionMode,
-  actionExecutionAvailable: boolean,
-  unrestrictedAvailable: boolean,
-  onExecutionModeChange: (mode: AiopsExecutionMode) => void,
-) => (
-  <div className="komsco-ai__mode-toggle" role="group" aria-label="AIOps 실행 모드">
-    <button
-      aria-pressed={executionMode === 'read-only'}
-      className={`komsco-ai__mode-toggle-button${
-        executionMode === 'read-only' ? ' komsco-ai__mode-toggle-button--active' : ''
-      }`}
-      onClick={() => onExecutionModeChange('read-only')}
-      type="button"
-    >
-      <ShieldAltIcon />
-      읽기 전용
-    </button>
-    <button
-      aria-pressed={executionMode === 'execute'}
-      className={`komsco-ai__mode-toggle-button${
-        executionMode === 'execute' ? ' komsco-ai__mode-toggle-button--active-execute' : ''
-      }`}
-      disabled={!actionExecutionAvailable}
-      onClick={() => onExecutionModeChange('execute')}
-      title={
-        actionExecutionAvailable
-          ? '승인 후 실제 조치를 실행할 수 있습니다.'
-          : 'Gateway Action Executor가 연결되어야 선택할 수 있습니다.'
-      }
-      type="button"
-    >
-      <TerminalIcon />
-      실행 가능
-    </button>
-    <button
-      aria-pressed={executionMode === 'unrestricted'}
-      className={`komsco-ai__mode-toggle-button${
-        executionMode === 'unrestricted' ? ' komsco-ai__mode-toggle-button--active-danger' : ''
-      }`}
-      disabled={!unrestrictedAvailable}
-      onClick={() => onExecutionModeChange('unrestricted')}
-      title={
-        unrestrictedAvailable
-          ? '지원되는 자연어 AIOps 조치와 /exec 명령을 즉시 실행합니다.'
-          : 'Gateway 실험용 자연어/명령 실행이 꺼져 있습니다.'
-      }
-      type="button"
-    >
-      <ExclamationTriangleIcon />
-      실험 무제한
-    </button>
-  </div>
-);
-
-type AiopsRecordView = AiopsRecord;
-type AiopsActionStep = 'create-plan' | 'approve-plan' | 'execute-approval';
-
-type AiopsRecordAction = {
-  disabledReason?: string;
+const MessageActionButton: React.FC<{
+  active?: boolean;
+  children: React.ReactNode;
   label: string;
-  step: AiopsActionStep;
-};
-
-const getRecordSpecMap = (record: AiopsRecordView): Record<string, unknown> =>
-  record.spec && typeof record.spec === 'object' ? record.spec : {};
-
-const asObjectMap = (value: unknown): Record<string, unknown> | undefined =>
-  value && typeof value === 'object' ? (value as Record<string, unknown>) : undefined;
-
-const getRecordName = (record: AiopsRecordView): string => record.metadata?.name ?? '';
-
-const getSealedActionPlan = (record: AiopsRecordView): Record<string, unknown> | undefined =>
-  asObjectMap(getRecordSpecMap(record).sealedActionPlan);
-
-const getPlanDigest = (record: AiopsRecordView): string => {
-  const plan = getSealedActionPlan(record);
-  const digest = asObjectMap(plan?.digest);
-
-  return typeof digest?.planDigest === 'string' ? digest.planDigest : '';
-};
-
-const getApprovalDecision = (record: AiopsRecordView): Record<string, unknown> | undefined =>
-  asObjectMap(getRecordSpecMap(record).approvalDecision);
-
-const getApprovalId = (record: AiopsRecordView): string => {
-  const decision = getApprovalDecision(record);
-
-  return typeof decision?.approvalId === 'string' ? decision.approvalId : getRecordName(record);
-};
-
-const getApprovalPlanDigest = (record: AiopsRecordView): string => {
-  const decision = getApprovalDecision(record);
-
-  return typeof decision?.planDigest === 'string' ? decision.planDigest : '';
-};
-
-const findPlanByDigest = (
-  plans: AiopsRecordView[],
-  planDigest: string,
-): AiopsRecordView | undefined => plans.find((plan) => getPlanDigest(plan) === planDigest);
-
-const hasApprovalForPlan = (approvals: AiopsRecordView[], planDigest: string): boolean =>
-  approvals.some((record) => {
-    const decision = getApprovalDecision(record);
-    const status = String(decision?.status ?? '');
-
-    return decision?.planDigest === planDigest && ['approved', 'executed'].includes(status);
-  });
-
-const hasExecutionForApproval = (executions: AiopsRecordView[], approvalId: string): boolean =>
-  executions.some((record) => getRecordSpecMap(record).approvalId === approvalId);
-
-const getRecordPhase = (record: AiopsRecordView): string => {
-  const spec = getRecordSpecMap(record);
-  const status = spec.status;
-  if (status && typeof status === 'object' && 'phase' in status) {
-    return String((status as Record<string, unknown>).phase ?? 'unknown');
-  }
-  const decision = spec.approvalDecision;
-  if (decision && typeof decision === 'object' && 'status' in decision) {
-    return String((decision as Record<string, unknown>).status ?? 'unknown');
-  }
-  const mutationOutcome = spec.mutationOutcome;
-  if (mutationOutcome && typeof mutationOutcome === 'object' && 'status' in mutationOutcome) {
-    return String((mutationOutcome as Record<string, unknown>).status ?? 'unknown');
-  }
-  return 'recorded';
-};
-
-const getRecordTargetLabel = (record: AiopsRecordView): string => {
-  const spec = getRecordSpecMap(record);
-  const directTarget = spec.target;
-  const candidate = spec.candidate;
-  const sealedActionPlan = spec.sealedActionPlan;
-  const target =
-    directTarget && typeof directTarget === 'object'
-      ? directTarget
-      : candidate && typeof candidate === 'object'
-        ? (candidate as Record<string, unknown>).targetNode
-        : sealedActionPlan && typeof sealedActionPlan === 'object'
-          ? (sealedActionPlan as Record<string, unknown>).target
-          : undefined;
-
-  if (!target || typeof target !== 'object') {
-    return record.metadata?.name ?? 'unknown';
-  }
-
-  const map = target as Record<string, unknown>;
-  const namespace = map.namespace ? `${String(map.namespace)}/` : '';
-  return `${namespace}${String(map.name ?? record.metadata?.name ?? 'unknown')}`;
-};
-
-const getPhaseTone = (phase: string): 'ok' | 'warn' | 'danger' | 'review' | 'neutral' => {
-  if (/verified|succeeded|completed|executed|approved|submitted/.test(phase)) {
-    return 'ok';
-  }
-  if (/failed|denied|expired|disabled|mismatch|stale/.test(phase)) {
-    return 'danger';
-  }
-  if (/waiting|pending|proposed|sealed|review/.test(phase)) {
-    return 'review';
-  }
-  return 'neutral';
-};
-
-const getAiopsRecordAction = (
-  record: AiopsRecordView,
-  aiopsStatus: AiopsRuntimeStatus | null,
-  executionMode: AiopsExecutionMode,
-): AiopsRecordAction | null => {
-  const spec = getRecordSpecMap(record);
-  const kind = record.kind ?? '';
-  const records = aiopsStatus?.spec.records;
-  const modeDisabledReason = !canUseActionExecution(aiopsStatus)
-    ? 'Gateway 실행 기능 미구성'
-    : !executionModeAllowsActions(executionMode)
-      ? '실행 가능 또는 실험 무제한 모드 선택 필요'
-      : '';
-  const withModeGate = (action: AiopsRecordAction): AiopsRecordAction =>
-    modeDisabledReason
-      ? { ...action, disabledReason: action.disabledReason ?? modeDisabledReason }
-      : action;
-
-  if (kind === 'ActionProposalRecord' || spec.candidateActionRequest) {
-    return withModeGate({ label: '계획', step: 'create-plan' });
-  }
-
-  if (kind === 'SealedActionPlanRecord' || spec.sealedActionPlan) {
-    const planDigest = getPlanDigest(record);
-    if (!planDigest) {
-      return withModeGate({
-        disabledReason: 'plan digest 없음',
-        label: '승인',
-        step: 'approve-plan',
-      });
-    }
-    if (hasApprovalForPlan(records?.approvalDecisions ?? [], planDigest)) {
-      return null;
-    }
-
-    return withModeGate({ label: '승인', step: 'approve-plan' });
-  }
-
-  if (kind === 'ApprovalDecisionRecord' || spec.approvalDecision) {
-    const decision = getApprovalDecision(record);
-    const status = String(decision?.status ?? '');
-    const approvalId = getApprovalId(record);
-    const plan = findPlanByDigest(records?.sealedActionPlans ?? [], getApprovalPlanDigest(record));
-
-    if (status !== 'approved') {
-      return null;
-    }
-    if (hasExecutionForApproval(records?.executionRecords ?? [], approvalId)) {
-      return null;
-    }
-    if (!plan) {
-      return withModeGate({
-        disabledReason: '연결된 plan 없음',
-        label: '실행',
-        step: 'execute-approval',
-      });
-    }
-
-    return withModeGate({ label: '실행', step: 'execute-approval' });
-  }
-
-  return null;
-};
-
-const renderRecordRows = (records: AiopsRecordView[], emptyLabel: string) => {
-  if (records.length === 0) {
-    return <div className="komsco-ai__rail-empty">{emptyLabel}</div>;
-  }
-
-  return records.slice(0, 4).map((record) => {
-    const phase = getRecordPhase(record);
-    return (
-      <div className="komsco-ai__rail-command" key={record.metadata?.name ?? phase}>
-        <code>{record.metadata?.name ?? record.kind ?? 'record'}</code>
-        <p>{getRecordTargetLabel(record)}</p>
-        {renderStatusTag(phase, getPhaseTone(phase))}
-      </div>
-    );
-  });
-};
-
-const renderActionRecordRows = (
-  records: AiopsRecordView[],
-  emptyLabel: string,
-  aiopsStatus: AiopsRuntimeStatus | null,
-  executionMode: AiopsExecutionMode,
-  busyActionId: string,
-  onAction: (record: AiopsRecordView, action: AiopsRecordAction) => void,
-) => {
-  if (records.length === 0) {
-    return <div className="komsco-ai__rail-empty">{emptyLabel}</div>;
-  }
-
-  return records.slice(0, 6).map((record) => {
-    const phase = getRecordPhase(record);
-    const action = getAiopsRecordAction(record, aiopsStatus, executionMode);
-    const actionId = `${action?.step ?? 'none'}:${getRecordName(record)}`;
-    const busy = actionId === busyActionId;
-
-    return (
-      <div className="komsco-ai__rail-command" key={record.metadata?.name ?? phase}>
-        <div className="komsco-ai__rail-command-head">
-          <code>{record.metadata?.name ?? record.kind ?? 'record'}</code>
-          {renderStatusTag(phase, getPhaseTone(phase))}
-        </div>
-        <p>{getRecordTargetLabel(record)}</p>
-        {action && (
-          <div className="komsco-ai__rail-action-row">
-            <Button
-              className="komsco-ai__rail-action-button"
-              isDisabled={busy || Boolean(action.disabledReason)}
-              isLoading={busy}
-              onClick={() => onAction(record, action)}
-              size="sm"
-              title={action.disabledReason}
-              variant="secondary"
-            >
-              <span className="komsco-ai__rail-action-icon">
-                <TerminalIcon />
-              </span>
-              {action.label}
-            </Button>
-            {action.disabledReason && (
-              <span className="komsco-ai__rail-action-note">{action.disabledReason}</span>
-            )}
-          </div>
-        )}
-      </div>
-    );
-  });
-};
-
-const renderContextStrip = (
-  summary: ClusterSummary | null,
-  loading: boolean,
-  executionMode: AiopsExecutionMode,
-  actionExecutionAvailable: boolean,
-  unrestrictedAvailable: boolean,
-  onExecutionModeChange: (mode: AiopsExecutionMode) => void,
-) => (
-  <div className="komsco-ai__context-strip">
-    <span className="komsco-ai__context-pill">
-      <ServerIcon />
-      {summary
-        ? `Node ${summary.nodes.ready}/${summary.nodes.total}`
-        : loading
-          ? '상태 수집 중'
-          : '현재 콘솔'}
-    </span>
-    <span className={`komsco-ai__context-pill ${getContextHealthClass(summary)}`}>
-      <ExclamationTriangleIcon />
-      {summary ? getOperatorIssueLabel(summary) : '클러스터 상태'}
-    </span>
-    {renderExecutionModeToggle(
-      executionMode,
-      actionExecutionAvailable,
-      unrestrictedAvailable,
-      onExecutionModeChange,
-    )}
-  </div>
+  onClick: () => void;
+  pressed?: boolean;
+}> = ({ active = false, children, label, onClick, pressed }) => (
+  <button
+    aria-label={label}
+    aria-pressed={pressed}
+    className="komsco-ai__message-action-button"
+    data-active={active ? 'true' : undefined}
+    onClick={onClick}
+    title={label}
+    type="button"
+  >
+    {children}
+  </button>
 );
 
-const renderInsightRail = (
-  summary: ClusterSummary | null,
-  loading: boolean,
-  error: string,
-  aiopsStatus: AiopsRuntimeStatus | null,
-  aiopsStatusError: string,
-  executionMode: AiopsExecutionMode,
-  aiopsActionBusyId: string,
-  aiopsActionError: string,
-  aiopsActionNotice: string,
-  onAiopsAction: (record: AiopsRecordView, action: AiopsRecordAction) => void,
-) => (
-  <aside className="komsco-ai__insight-rail" aria-label="현재 분석 컨텍스트">
-    <h2 className="komsco-ai__rail-title">현재 클러스터 컨텍스트</h2>
-    <div className={`komsco-ai__health-card komsco-ai__health-card--${getHealthTone(summary)}`}>
-      <div className="komsco-ai__health-head">
-        <span>Cluster health score</span>
-        <span>마지막 갱신 {formatSummaryTime(summary?.updatedAt)}</span>
-      </div>
-      <div className="komsco-ai__health-score">
-        {summary ? summary.healthScore : loading ? '...' : '--'} <small>/ 100</small>
-      </div>
-      <div className="komsco-ai__health-bar">
-        <span
-          className={`komsco-ai__health-bar-fill komsco-ai__health-bar-fill--${getHealthTone(
-            summary,
-          )}`}
-          style={{ width: `${summary?.healthScore ?? 0}%` }}
-        />
-      </div>
-    </div>
+const MessageActionFooter: React.FC<MessageActionFooterProps> = ({
+  copied,
+  copiedLabel,
+  copyLabel,
+  feedback,
+  feedbackComment,
+  language,
+  onCopy,
+  onEditForResend,
+  onFeedback,
+  role,
+}) => {
+  const labels = messageActionLabels(language);
+  const copyButtonLabel = copied ? copiedLabel || labels.copied : copyLabel || labels.copy;
+  const feedbackHasSavedComment = Boolean(feedbackComment?.trim());
+  const feedbackStatus =
+    feedback === 'up'
+      ? feedbackHasSavedComment
+        ? labels.likeSaved
+        : labels.likeSelected
+      : feedback === 'down'
+        ? feedbackHasSavedComment
+          ? labels.dislikeSaved
+          : labels.dislikeSelected
+        : '';
+  const statusLabel = copied ? copiedLabel || labels.copied : feedbackStatus;
 
-    {error && (
-      <div className="komsco-ai__rail-error">
-        클러스터 요약을 가져오지 못했습니다. 대화 기능은 계속 사용할 수 있습니다.
-      </div>
-    )}
-
-    <div className="komsco-ai__rail-section">
-      <div className="komsco-ai__rail-section-head">
-        <strong>노드 상태</strong>
-        <span>
-          {summary
-            ? `${summary.nodes.ready}/${summary.nodes.total} Ready`
-            : loading
-              ? '수집 중'
-              : '대기'}
-        </span>
-      </div>
-      {(summary?.nodes.items ?? []).slice(0, 5).map((node) => (
-        <div className="komsco-ai__alert-mini" key={node.name}>
-          <span
-            className={`komsco-ai__alert-mini-dot${
-              node.ready && !Object.values(node.pressures).some(Boolean)
-                ? ' komsco-ai__alert-mini-dot--green'
-                : ''
-            }`}
-          />
-          <div>
-            <div className="komsco-ai__alert-mini-title">{node.name}</div>
-            <div className="komsco-ai__alert-mini-sub">
-              {node.roles.join(', ')} · {node.kubeletVersion ?? 'version unknown'}
-            </div>
-            <div className="komsco-ai__alert-mini-sub">{formatNodeUsage(node)}</div>
-          </div>
-          <span
-            className={`komsco-ai__rail-badge${node.ready ? ' komsco-ai__rail-badge--ok' : ''}`}
-          >
-            {node.ready ? 'READY' : 'CHECK'}
+  if (role === 'user') {
+    return (
+      <div className="komsco-ai__message-actions" data-message-actions="user">
+        {statusLabel && (
+          <span className="komsco-ai__message-action-status" role="status">
+            {statusLabel}
           </span>
-        </div>
-      ))}
-      {summary && summary.nodes.items.length === 0 && (
-        <div className="komsco-ai__rail-empty">조회 가능한 노드가 없습니다.</div>
+        )}
+        {onEditForResend && (
+          <MessageActionButton label={labels.edit} onClick={onEditForResend}>
+            <CoolPencilIcon />
+          </MessageActionButton>
+        )}
+        <MessageActionButton active={copied} label={copyButtonLabel} onClick={onCopy}>
+          <CoolCopyIcon />
+        </MessageActionButton>
+      </div>
+    );
+  }
+
+  if (role !== 'assistant') {
+    return null;
+  }
+
+  return (
+    <div className="komsco-ai__message-actions" data-message-actions="assistant">
+      <MessageActionButton active={copied} label={copyButtonLabel} onClick={onCopy}>
+        <CoolCopyIcon />
+      </MessageActionButton>
+      {onFeedback && (
+        <>
+          <MessageActionButton
+            active={feedback === 'up'}
+            label={labels.like}
+            onClick={() => onFeedback('up')}
+            pressed={feedback === 'up'}
+          >
+            <CoolThumbsUpIcon />
+          </MessageActionButton>
+          <MessageActionButton
+            active={feedback === 'down'}
+            label={labels.dislike}
+            onClick={() => onFeedback('down')}
+            pressed={feedback === 'down'}
+          >
+            <CoolThumbsDownIcon />
+          </MessageActionButton>
+        </>
       )}
-    </div>
-
-    <div className="komsco-ai__rail-section">
-      <div className="komsco-ai__rail-section-head">
-        <strong>클러스터 상태</strong>
-        <span>{summary?.version.version ?? 'version unknown'}</span>
-      </div>
-      <div className="komsco-ai__scope-list">
-        {summary
-          ? renderStatusTag(
-              `Available ${summary.operators.available}/${summary.operators.total}`,
-              summary.operators.available === summary.operators.total ? 'ok' : 'warn',
-            )
-          : renderStatusTag('Available 대기')}
-        {summary
-          ? renderStatusTag(
-              `장애 ${getClusterFaultCount(summary)}건`,
-              getClusterFaultCount(summary) > 0 ? 'danger' : 'ok',
-              'Degraded + Unavailable Operator 수',
-            )
-          : renderStatusTag('장애 대기')}
-        {summary
-          ? renderStatusTag(
-              `Progressing ${summary.operators.progressing}건`,
-              summary.operators.progressing > 0 ? 'warn' : 'neutral',
-            )
-          : renderStatusTag('Progressing 대기')}
-        {renderStatusTag(summary?.version.channel ?? 'channel unknown', 'neutral')}
-        {renderStatusTag(
-          summary?.version.updateAvailable ? 'Update available' : 'No update signal',
-          summary?.version.updateAvailable ? 'review' : 'neutral',
-        )}
-        {renderStatusTag(
-          summary?.version.upgradeable === false ? 'Upgrade blocked' : 'Upgradeable',
-          summary?.version.upgradeable === false ? 'warn' : 'ok',
-          summary?.version.upgradeableMessage,
-        )}
-        {renderStatusTag(
-          `Metrics ${summary?.nodes.metricsAvailable ? 'available' : 'unavailable'}`,
-          summary?.nodes.metricsAvailable ? 'ok' : 'warn',
-        )}
-      </div>
-    </div>
-
-    <div className="komsco-ai__rail-section">
-      <div className="komsco-ai__rail-section-head">
-        <strong>Operator 이슈</strong>
-        <span>{summary ? `${summary.operators.issues.length}건` : '대기'}</span>
-      </div>
-      {(summary?.operators.issues ?? []).slice(0, 5).map((operator) => (
-        <div
-          className={`komsco-ai__rail-command komsco-ai__rail-command--${getOperatorTone(
-            operator,
-          )}`}
-          key={operator.name}
-        >
-          <code>{operator.name}</code>
-          <p>{operator.reason || operator.message || '상태 확인 필요'}</p>
-        </div>
-      ))}
-      {summary && summary.operators.issues.length === 0 && (
-        <div className="komsco-ai__rail-empty">주요 Operator 이슈가 없습니다.</div>
-      )}
-    </div>
-
-    <div className="komsco-ai__rail-section">
-      <div className="komsco-ai__rail-section-head">
-        <strong>AIOps 실행 상태</strong>
-        <span>{aiopsStatus ? '연결됨' : aiopsStatusError ? '확인 필요' : '수집 중'}</span>
-      </div>
-      <div className="komsco-ai__scope-list">
-        {renderStatusTag(
-          aiopsStatus?.spec.capabilities.diagnosticsEnabled ? 'Diagnostics on' : 'Diagnostics off',
-          aiopsStatus?.spec.capabilities.diagnosticsEnabled ? 'ok' : 'warn',
-        )}
-        {renderStatusTag(
-          aiopsStatus?.spec.capabilities.mutationsEnabled ? 'Mutations on' : 'Mutations off',
-          aiopsStatus?.spec.capabilities.mutationsEnabled ? 'review' : 'neutral',
-        )}
-        {renderStatusTag(
-          getExecutionModeLabel(executionMode),
-          getExecutionModeTone(executionMode),
-        )}
-        {renderStatusTag(
-          aiopsStatus?.spec.capabilities.unrestrictedCommandsEnabled
-            ? 'Unrestricted on'
-            : 'Unrestricted off',
-          aiopsStatus?.spec.capabilities.unrestrictedCommandsEnabled ? 'danger' : 'neutral',
-        )}
-        {renderStatusTag(
-          aiopsStatus?.spec.capabilities.recordStoreEnabled ? 'Ledger on' : 'Ledger off',
-          aiopsStatus?.spec.capabilities.recordStoreEnabled ? 'ok' : 'warn',
-        )}
-      </div>
-      {aiopsStatusError && (
-        <div className="komsco-ai__rail-error">AIOps 상태를 가져오지 못했습니다.</div>
-      )}
-    </div>
-
-    <div className="komsco-ai__rail-section">
-      <div className="komsco-ai__rail-section-head">
-        <strong>최근 진단</strong>
-        <span>{aiopsStatus?.spec.records.diagnosticRequests.length ?? 0}건</span>
-      </div>
-      {renderRecordRows(aiopsStatus?.spec.records.diagnosticRequests ?? [], '최근 진단 요청이 없습니다.')}
-    </div>
-
-    <div className="komsco-ai__rail-section">
-      <div className="komsco-ai__rail-section-head">
-        <strong>승인·실행</strong>
-        <span>
-          {aiopsStatus
-            ? aiopsStatus.spec.records.actionProposals.length +
-              aiopsStatus.spec.records.sealedActionPlans.length +
-              aiopsStatus.spec.records.approvalDecisions.length +
-              aiopsStatus.spec.records.executionRecords.length
-            : 0}
-          건
+      {statusLabel && (
+        <span className="komsco-ai__message-action-status" role="status">
+          {statusLabel}
         </span>
-      </div>
-      {aiopsActionError && <div className="komsco-ai__rail-error">{aiopsActionError}</div>}
-      {aiopsActionNotice && <div className="komsco-ai__rail-success">{aiopsActionNotice}</div>}
-      {renderActionRecordRows(
-        [
-          ...(aiopsStatus?.spec.records.actionProposals ?? []),
-          ...(aiopsStatus?.spec.records.sealedActionPlans ?? []),
-          ...(aiopsStatus?.spec.records.approvalDecisions ?? []),
-          ...(aiopsStatus?.spec.records.executionRecords ?? []),
-        ],
-        '최근 승인 또는 실행 기록이 없습니다.',
-        aiopsStatus,
-        executionMode,
-        aiopsActionBusyId,
-        onAiopsAction,
       )}
     </div>
-  </aside>
-);
+  );
+};
 
-const AssistantLauncher: React.FC = () => {
-  const [open, setOpen] = React.useState(false);
+const MessageFeedbackComment: React.FC<{
+  comment?: string;
+  feedback: MessageFeedbackChoice;
+  language: UiLanguage;
+  onSubmit: (comment: string) => void;
+}> = ({ comment = '', feedback, language, onSubmit }) => {
+  const labels = messageActionLabels(language);
+  const [draft, setDraft] = React.useState(comment);
+
+  React.useEffect(() => {
+    setDraft(comment);
+  }, [comment, feedback]);
+
+  const trimmedDraft = draft.trim();
+  const savedComment = comment.trim();
+  const dirty = trimmedDraft !== savedComment;
+  const hasSavedComment = savedComment.length > 0;
+  const prompt =
+    language === 'en'
+      ? feedback === 'down'
+        ? 'Improve'
+        : 'Worked well'
+      : feedback === 'down'
+        ? '개선점'
+        : '좋았던 점';
+  const storageHint =
+    language === 'en'
+      ? 'saved: browser+Gateway'
+      : '기록: 브라우저+Gateway';
+  const storageHintTitle =
+    language === 'en'
+      ? `Browser localStorage: ${STORED_MESSAGE_FEEDBACK_KEY} · Gateway API: /v1/chat/feedback`
+      : `브라우저 localStorage: ${STORED_MESSAGE_FEEDBACK_KEY} · Gateway API: /v1/chat/feedback`;
+
+  return (
+    <form
+      className="komsco-ai__feedback-comment"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (!dirty) {
+          return;
+        }
+        onSubmit(trimmedDraft);
+      }}
+    >
+      <div className="komsco-ai__feedback-comment-row">
+        <label>
+          <span className="komsco-ai__feedback-prompt" title={storageHintTitle}>
+            {prompt} · {storageHint}
+          </span>
+          <input
+            maxLength={1000}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={feedbackCommentPlaceholder(language, feedback)}
+            value={draft}
+          />
+        </label>
+        <button disabled={!dirty} type="submit">
+          {dirty
+            ? labels.feedbackCommentSubmit
+            : hasSavedComment
+              ? labels.feedbackCommentSaved
+            : labels.feedbackCommentSubmit}
+        </button>
+      </div>
+    </form>
+  );
+};
+
+const writeClipboardText = async (text: string): Promise<boolean> => {
+  if (!text) {
+    return false;
+  }
+
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to the textarea copy path for local console/browser contexts.
+    }
+  }
+
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', 'true');
+  textarea.style.position = 'fixed';
+  textarea.style.inset = '0 auto auto 0';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    return document.execCommand('copy');
+  } finally {
+    document.body.removeChild(textarea);
+  }
+};
+
+const AssistantLauncher: React.FC<AssistantLauncherProps> = ({
+  defaultOpen = false,
+  draftPrompt,
+  embedded = false,
+  lockOpen = false,
+  onRunComplete,
+}) => {
+  const [open, setOpen] = React.useState(defaultOpen || embedded || lockOpen);
   const [fullScreen, setFullScreen] = React.useState(false);
   const [input, setInput] = React.useState('');
-  const [pendingAttachments, setPendingAttachments] = React.useState<ImageAttachment[]>([]);
-  const [attachmentError, setAttachmentError] = React.useState('');
+  const [draftPageContext, setDraftPageContext] = React.useState<
+    Record<string, unknown> | undefined
+  >();
   const [clusterSummary, setClusterSummary] = React.useState<ClusterSummary | null>(null);
   const [clusterSummaryError, setClusterSummaryError] = React.useState('');
   const [clusterSummaryLoading, setClusterSummaryLoading] = React.useState(false);
+  const [authSubject, setAuthSubject] = React.useState<AuthSubject | null>(null);
+  const [authSubjectError, setAuthSubjectError] = React.useState('');
   const [aiopsStatus, setAiopsStatus] = React.useState<AiopsRuntimeStatus | null>(null);
+  const optimisticAiopsRecordsRef = React.useRef<AiopsRuntimeRecordUpdates>({});
+  // Guards against an out-of-order response (e.g. the 10s poller firing right
+  // before a post-action refresh) silently overwriting fresher status with
+  // stale data — only the response to the most recently issued request wins.
+  const aiopsStatusRequestSeqRef = React.useRef(0);
+  const [actionCandidates, setActionCandidates] = React.useState<AiopsActionCandidate[]>([]);
+  const [busyActionCandidateId, setBusyActionCandidateId] = React.useState('');
+  const [actionCandidateFeedback, setActionCandidateFeedback] = React.useState<{
+    candidateId: string;
+    message: string;
+    tone: 'error' | 'pending' | 'success';
+  } | null>(null);
+  const busyActionCandidateIdRef = React.useRef('');
+  const [autoProposeActions, setAutoProposeActions] = React.useState(false);
+  const actionCandidatesRef = React.useRef<AiopsActionCandidate[]>([]);
+  const autoProposeActionsAllowedRef = React.useRef(false);
+  React.useEffect(() => {
+    actionCandidatesRef.current = actionCandidates;
+  }, [actionCandidates]);
   const [aiopsStatusError, setAiopsStatusError] = React.useState('');
   const [aiopsActionBusyId, setAiopsActionBusyId] = React.useState('');
+  const aiopsActionBusyIdRef = React.useRef('');
   const [aiopsActionError, setAiopsActionError] = React.useState('');
   const [aiopsActionNotice, setAiopsActionNotice] = React.useState('');
   const [executionMode, setExecutionMode] = React.useState<AiopsExecutionMode>(
     DEFAULT_AIOPS_EXECUTION_MODE,
   );
-  const [dragActive, setDragActive] = React.useState(false);
-  const [messages, setMessages] = React.useState<Message[]>([]);
-  const [conversationId, setConversationId] = React.useState<string | undefined>();
+  React.useEffect(() => {
+    autoProposeActionsAllowedRef.current = executionMode === 'execute' && autoProposeActions;
+  }, [executionMode, autoProposeActions]);
   const [loading, setLoading] = React.useState(false);
+  const {
+    activeSessionId,
+    conversationHistory,
+    conversationId,
+    messages,
+    messagesRef,
+    saveCurrentConversation,
+    sessionActionRefs,
+    setActiveSessionId,
+    setConversationHistory,
+    setConversationId,
+    setMessages,
+    setSessionActionRefs,
+    setSessionActionTargetKeys,
+    setUiLanguage,
+    suppressNextHistoryAutosaveRef,
+    uiLanguage,
+    upsertSessionActionRef,
+  } = useAssistantConversations({
+    loading,
+    mergeActionRefs: conversationHistoryMergeFns.actionRefs,
+  });
+  const [historySidebarOpen, setHistorySidebarOpen] = React.useState(false);
+  const [historyPanelView, setHistoryPanelView] = React.useState<HistoryPanelView>('chats');
+  const copy = UI_COPY[uiLanguage];
+  const {
+    addImageFiles,
+    attachmentError,
+    dragActive,
+    pendingAttachments,
+    removeAttachment,
+    setAttachmentError,
+    setDragActive,
+    setPendingAttachments,
+    uploadedDocuments,
+    uploadedDocumentsError,
+    uploadedDocumentsLoading,
+  } = useAssistantUploads({
+    activeSessionId,
+    historyPanelView,
+    historySidebarOpen,
+    open,
+    setHistoryPanelView,
+    setHistorySidebarOpen,
+    uploadedDocsErrorLabel: copy.uploadedDocsError,
+  });
+  const [quickPromptMenuOpen, setQuickPromptMenuOpen] = React.useState(false);
+  const [taskModeMenuOpen, setTaskModeMenuOpen] = React.useState(false);
+  const [openHistoryMenuId, setOpenHistoryMenuId] = React.useState<string | null>(null);
+  const [historyMenuAnchor, setHistoryMenuAnchor] = React.useState<{
+    right: number;
+    top: number;
+  } | null>(null);
+  const [renamingHistoryId, setRenamingHistoryId] = React.useState<string | null>(null);
+  const [renamingHistoryTitle, setRenamingHistoryTitle] = React.useState('');
+  const [assistantTaskMode, setAssistantTaskMode] = React.useState<AssistantTaskMode>('ask');
+  const [panelResizeUnlocked, setPanelResizeUnlocked] = React.useState(false);
+  const [panelSize, setPanelSize] = React.useState<{ height?: number; width?: number }>({});
+  const [panelOffset, setPanelOffset] = React.useState({ x: 0, y: 0 });
+  const [panelDragActive, setPanelDragActive] = React.useState(false);
+  const [historyDrawerBounds, setHistoryDrawerBounds] = React.useState<{
+    height?: number;
+    left?: number;
+    top?: number;
+  }>({});
+  const [stickToBottom, setStickToBottom] = React.useState(true);
+  const [showScrollToBottom, setShowScrollToBottom] = React.useState(false);
   const [copiedMessageIndex, setCopiedMessageIndex] = React.useState<number | null>(null);
   const [previewAttachment, setPreviewAttachment] = React.useState<ImageAttachment | null>(null);
   const [, setProgressTick] = React.useState(0);
+  const surfaceRef = React.useRef<HTMLDivElement | null>(null);
+  const fabButtonRef = React.useRef<HTMLButtonElement | null>(null);
+  const bodyRef = React.useRef<HTMLDivElement | null>(null);
   const bodyEndRef = React.useRef<HTMLDivElement | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+  const consumedDraftPromptIdRef = React.useRef('');
+  const quickPromptMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const taskModeMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const historyMenuRef = React.useRef<HTMLDivElement | null>(null);
+  const historyMenuPanelRef = React.useRef<HTMLDivElement | null>(null);
   const assistantTextQueueRef = React.useRef('');
   const assistantTypewriterTimerRef = React.useRef<number | undefined>();
+  const assistantTextDrainResolversRef = React.useRef<Array<() => void>>([]);
+  const chatAbortControllerRef = React.useRef<AbortController | null>(null);
+  const stopRequestedRef = React.useRef(false);
+  const panelDragFrameRef = React.useRef<number | undefined>();
+  const panelDragNextOffsetRef = React.useRef<{ x: number; y: number } | null>(null);
   const actionExecutionAvailable = canUseActionExecution(aiopsStatus);
-  const unrestrictedAvailable = canUseUnrestrictedCommands(aiopsStatus);
+  const actionExecutionDisabledReason = getActionExecutionDisabledReason(aiopsStatus, uiLanguage);
+  const assistantConnection = getAssistantConnectionState(
+    clusterSummary,
+    clusterSummaryLoading,
+    clusterSummaryError,
+    aiopsStatus,
+    aiopsStatusError,
+  );
+  const selectedTaskMode =
+    ASSISTANT_TASK_MODES.find((item) => item.value === assistantTaskMode) ||
+    ASSISTANT_TASK_MODES[0];
+  const emptyStateCopy =
+    TASK_MODE_EMPTY_COPY[assistantTaskMode]?.[uiLanguage] ?? TASK_MODE_EMPTY_COPY.ask[uiLanguage];
+
+  const openAssistant = React.useCallback(() => {
+    setOpen(true);
+  }, []);
 
   React.useEffect(() => {
-    if (!aiopsStatus) {
-      return;
+    const button = fabButtonRef.current;
+    if (!button || embedded) {
+      return undefined;
     }
-    if (!actionExecutionAvailable && executionMode === 'execute') {
-      setExecutionMode('read-only');
-    }
-    if (!unrestrictedAvailable && executionMode === 'unrestricted') {
-      setExecutionMode('read-only');
-    }
-  }, [actionExecutionAvailable, aiopsStatus, executionMode, unrestrictedAvailable]);
 
-  const handleExecutionModeChange = React.useCallback(
-    (mode: AiopsExecutionMode) => {
-      if (mode === 'execute' && !actionExecutionAvailable) {
-        setAiopsActionError('Gateway Action Executor가 연결되어야 실행 가능 모드를 선택할 수 있습니다.');
-        return;
-      }
-      if (mode === 'unrestricted' && !unrestrictedAvailable) {
-        setAiopsActionError('Gateway 실험용 자연어/명령 실행이 켜져야 선택할 수 있습니다.');
-        return;
-      }
+    button.addEventListener('click', openAssistant);
 
-      setAiopsActionError('');
-      setExecutionMode(mode);
+    return () => {
+      button.removeEventListener('click', openAssistant);
+    };
+  }, [embedded, openAssistant]);
+
+  React.useEffect(
+    () => () => {
+      if (panelDragFrameRef.current !== undefined) {
+        window.cancelAnimationFrame(panelDragFrameRef.current);
+        panelDragFrameRef.current = undefined;
+      }
+      panelDragNextOffsetRef.current = null;
     },
-    [actionExecutionAvailable, unrestrictedAvailable],
+    [],
   );
 
   React.useEffect(() => {
-    bodyEndRef.current?.scrollIntoView({ block: 'end' });
-  }, [loading, messages]);
+    if (!draftPrompt || consumedDraftPromptIdRef.current === draftPrompt.id) {
+      return;
+    }
+
+    consumedDraftPromptIdRef.current = draftPrompt.id;
+    setInput(draftPrompt.prompt);
+    setDraftPageContext(draftPrompt.pageContext);
+    setAssistantTaskMode(draftPrompt.taskMode ?? 'troubleshooting');
+    const requestedExecutionMode = draftExecutionMode(draftPrompt.pageContext);
+    if (requestedExecutionMode) {
+      setExecutionMode(requestedExecutionMode);
+    }
+    setQuickPromptMenuOpen(false);
+    setTaskModeMenuOpen(false);
+    setOpen(true);
+    window.setTimeout(() => {
+      surfaceRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+    }, 0);
+  }, [draftPrompt]);
+
+  const surfaceStyle = React.useMemo<React.CSSProperties>(() => {
+    if (fullScreen) {
+      return {};
+    }
+
+    const style = {} as React.CSSProperties & Record<string, string>;
+    if (panelSize.height) {
+      style.height = `${panelSize.height}px`;
+      style['--komsco-panel-height'] = `${panelSize.height}px`;
+    }
+    if (panelSize.width) {
+      style.width = `${panelSize.width}px`;
+    }
+    if (panelOffset.x || panelOffset.y) {
+      style.transform = `translate(${panelOffset.x}px, ${panelOffset.y}px)`;
+    }
+    if (
+      historySidebarOpen &&
+      historyDrawerBounds.height &&
+      historyDrawerBounds.left !== undefined &&
+      historyDrawerBounds.top !== undefined
+    ) {
+      style['--komsco-history-height'] = `${historyDrawerBounds.height}px`;
+      style['--komsco-history-left'] = `${historyDrawerBounds.left}px`;
+      style['--komsco-history-top'] = `${historyDrawerBounds.top}px`;
+    }
+    return style;
+  }, [
+    fullScreen,
+    historyDrawerBounds.height,
+    historyDrawerBounds.left,
+    historyDrawerBounds.top,
+    historySidebarOpen,
+    panelOffset.x,
+    panelOffset.y,
+    panelSize.height,
+    panelSize.width,
+  ]);
+  const historySidebarStyle = React.useMemo<React.CSSProperties>(() => {
+    if (
+      fullScreen ||
+      !historySidebarOpen ||
+      !historyDrawerBounds.height ||
+      historyDrawerBounds.left === undefined ||
+      historyDrawerBounds.top === undefined
+    ) {
+      return {};
+    }
+
+    const style = {} as React.CSSProperties & Record<string, string>;
+    style['--komsco-history-height'] = `${historyDrawerBounds.height}px`;
+    style['--komsco-history-left'] = `${historyDrawerBounds.left}px`;
+    style['--komsco-history-top'] = `${historyDrawerBounds.top}px`;
+    return style;
+  }, [
+    fullScreen,
+    historyDrawerBounds.height,
+    historyDrawerBounds.left,
+    historyDrawerBounds.top,
+    historySidebarOpen,
+  ]);
+
+  const captureCurrentPanelSize = React.useCallback(() => {
+    const surface = surfaceRef.current;
+    if (!surface || fullScreen) {
+      return;
+    }
+
+    const rect = surface.getBoundingClientRect();
+    setPanelSize({
+      height: Math.round(rect.height),
+      width: Math.round(rect.width),
+    });
+  }, [fullScreen]);
+
+  const togglePanelResizeLock = React.useCallback(() => {
+    if (!panelResizeUnlocked) {
+      captureCurrentPanelSize();
+    }
+
+    setPanelResizeUnlocked((value) => !value);
+  }, [captureCurrentPanelSize, panelResizeUnlocked]);
+
+  const startPanelDrag = React.useCallback(
+    (event: React.MouseEvent<HTMLElement>) => {
+      if (!panelResizeUnlocked || fullScreen || event.button !== 0) {
+        return;
+      }
+
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'button, a, input, textarea, select, [role="button"], .komsco-ai__header-status',
+        )
+      ) {
+        return;
+      }
+
+      const surface = surfaceRef.current;
+      if (!surface) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const rect = surface.getBoundingClientRect();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const startOffset = panelOffset;
+      const baseLeft = rect.left - startOffset.x;
+      const baseTop = rect.top - startOffset.y;
+      const minLeft = 8;
+      const maxLeft = Math.max(minLeft, window.innerWidth - Math.min(rect.width, 180));
+      const minTop = 8;
+      const maxTop = Math.max(minTop, window.innerHeight - 120);
+      const clamp = (value: number, min: number, max: number) =>
+        Math.min(Math.max(value, min), max);
+      const previousUserSelect = document.body.style.userSelect;
+      const previousCursor = document.body.style.cursor;
+
+      setPanelDragActive(true);
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = 'grabbing';
+
+      const applyPanelOffset = (nextOffset: { x: number; y: number }) => {
+        panelDragNextOffsetRef.current = nextOffset;
+        if (panelDragFrameRef.current !== undefined) {
+          return;
+        }
+
+        panelDragFrameRef.current = window.requestAnimationFrame(() => {
+          panelDragFrameRef.current = undefined;
+          const pendingOffset = panelDragNextOffsetRef.current;
+          panelDragNextOffsetRef.current = null;
+          if (!pendingOffset) {
+            return;
+          }
+
+          setPanelOffset({
+            x: Number(pendingOffset.x.toFixed(1)),
+            y: Number(pendingOffset.y.toFixed(1)),
+          });
+        });
+      };
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const rawX = startOffset.x + moveEvent.clientX - startX;
+        const rawY = startOffset.y + moveEvent.clientY - startY;
+        applyPanelOffset({
+          x: clamp(rawX, minLeft - baseLeft, maxLeft - baseLeft),
+          y: clamp(rawY, minTop - baseTop, maxTop - baseTop),
+        });
+      };
+
+      const stopPanelDrag = () => {
+        document.removeEventListener('mousemove', handleMouseMove);
+        document.removeEventListener('mouseup', stopPanelDrag);
+        if (panelDragFrameRef.current !== undefined) {
+          window.cancelAnimationFrame(panelDragFrameRef.current);
+          panelDragFrameRef.current = undefined;
+        }
+        const finalOffset = panelDragNextOffsetRef.current;
+        panelDragNextOffsetRef.current = null;
+        if (finalOffset) {
+          setPanelOffset({
+            x: Number(finalOffset.x.toFixed(1)),
+            y: Number(finalOffset.y.toFixed(1)),
+          });
+        }
+        document.body.style.userSelect = previousUserSelect;
+        document.body.style.cursor = previousCursor;
+        setPanelDragActive(false);
+      };
+
+      document.addEventListener('mousemove', handleMouseMove);
+      document.addEventListener('mouseup', stopPanelDrag);
+    },
+    [fullScreen, panelOffset, panelResizeUnlocked],
+  );
+
+  const updateHistoryDrawerBounds = React.useCallback(() => {
+    const surface = surfaceRef.current;
+    if (!surface || !historySidebarOpen || fullScreen) {
+      return;
+    }
+
+    const rect = surface.getBoundingClientRect();
+    const next = {
+      height: Math.round(rect.height),
+      left: Math.max(8, Math.round(rect.left - HISTORY_DRAWER_WIDTH)),
+      top: Math.round(rect.top),
+    };
+
+    setHistoryDrawerBounds((prev) =>
+      prev.height === next.height && prev.left === next.left && prev.top === next.top ? prev : next,
+    );
+  }, [fullScreen, historySidebarOpen]);
+
+  const startPanelResize = React.useCallback(
+    (event: React.MouseEvent<HTMLElement>, direction: PanelResizeDirection) => {
+      if (!panelResizeUnlocked || fullScreen) {
+        return;
+      }
+
+      const surface = event.currentTarget.closest('.komsco-ai__surface') as HTMLElement | null;
+      if (!surface) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      const initialRect = surface.getBoundingClientRect();
+      const parentRect = surface.parentElement?.getBoundingClientRect();
+      const startX = event.clientX;
+      const startY = event.clientY;
+      const startOffset = panelOffset;
+      const minHeight = 420;
+      const viewportPadding = 8;
+      const maxHeight = Math.max(minHeight, window.innerHeight - viewportPadding * 2);
+      const minWidth = Math.min(460, Math.max(320, window.innerWidth - 32));
+      const maxWidth = Math.max(
+        minWidth,
+        embedded
+          ? Math.min(parentRect?.width || window.innerWidth - 32, window.innerWidth - 32)
+          : window.innerWidth - viewportPadding * 2,
+      );
+      const clamp = (value: number, min: number, max: number) =>
+        Math.min(Math.max(value, min), max);
+      const previousUserSelect = document.body.style.userSelect;
+      const previousCursor = document.body.style.cursor;
+      const resizeCursor = direction.includes('n') && direction.includes('e')
+        ? 'nesw-resize'
+        : direction.includes('s') && direction.includes('w')
+          ? 'nesw-resize'
+          : direction.includes('n') && direction.includes('w')
+            ? 'nwse-resize'
+            : direction.includes('s') && direction.includes('e')
+              ? 'nwse-resize'
+              : direction.includes('n') || direction.includes('s')
+                ? 'ns-resize'
+                : 'ew-resize';
+
+      document.body.style.userSelect = 'none';
+      document.body.style.cursor = resizeCursor;
+
+      const handleMouseMove = (moveEvent: MouseEvent) => {
+        const deltaX = moveEvent.clientX - startX;
+        const deltaY = moveEvent.clientY - startY;
+        const widthMaxForDirection = direction.includes('e')
+          ? Math.min(maxWidth, window.innerWidth - initialRect.left - viewportPadding)
+          : direction.includes('w')
+            ? Math.min(maxWidth, initialRect.right - viewportPadding)
+            : maxWidth;
+        const heightMaxForDirection = direction.includes('s')
+          ? Math.min(maxHeight, window.innerHeight - initialRect.top - viewportPadding)
+          : direction.includes('n')
+            ? Math.min(maxHeight, initialRect.bottom - viewportPadding)
+            : maxHeight;
+        const nextHeight = direction.includes('n')
+          ? clamp(initialRect.height - deltaY, minHeight, heightMaxForDirection)
+          : direction.includes('s')
+            ? clamp(initialRect.height + deltaY, minHeight, heightMaxForDirection)
+            : initialRect.height;
+        const nextWidth = direction.includes('w')
+          ? clamp(initialRect.width - deltaX, minWidth, widthMaxForDirection)
+          : direction.includes('e')
+            ? clamp(initialRect.width + deltaX, minWidth, widthMaxForDirection)
+            : initialRect.width;
+        const nextOffset = {
+          x:
+            !embedded && direction.includes('e')
+              ? startOffset.x + nextWidth - initialRect.width
+              : startOffset.x,
+          y:
+            !embedded && direction.includes('s')
+              ? startOffset.y + nextHeight - initialRect.height
+              : startOffset.y,
+        };
+
+        setPanelSize({
+          height: Math.round(nextHeight),
+          width: Math.round(nextWidth),
+        });
+        if (!embedded && (direction.includes('e') || direction.includes('s'))) {
+          setPanelOffset({
+            x: Number(nextOffset.x.toFixed(1)),
+            y: Number(nextOffset.y.toFixed(1)),
+          });
+        }
+      };
+
+      const stopPanelResize = () => {
+        document.removeEventListener('mousemove', handleMouseMove);
+        document.removeEventListener('mouseup', stopPanelResize);
+        document.body.style.userSelect = previousUserSelect;
+        document.body.style.cursor = previousCursor;
+      };
+
+      document.addEventListener('mousemove', handleMouseMove);
+      document.addEventListener('mouseup', stopPanelResize);
+    },
+    [embedded, fullScreen, panelOffset, panelResizeUnlocked],
+  );
+
+  React.useLayoutEffect(() => {
+    if (!historySidebarOpen || fullScreen) {
+      setHistoryDrawerBounds({});
+      return undefined;
+    }
+
+    updateHistoryDrawerBounds();
+    window.addEventListener('resize', updateHistoryDrawerBounds);
+    window.addEventListener('scroll', updateHistoryDrawerBounds, true);
+
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(updateHistoryDrawerBounds);
+    if (surfaceRef.current) {
+      observer?.observe(surfaceRef.current);
+    }
+
+    return () => {
+      window.removeEventListener('resize', updateHistoryDrawerBounds);
+      window.removeEventListener('scroll', updateHistoryDrawerBounds, true);
+      observer?.disconnect();
+    };
+  }, [fullScreen, historySidebarOpen, updateHistoryDrawerBounds]);
+
+  React.useEffect(() => {
+    if (!quickPromptMenuOpen && !taskModeMenuOpen && !openHistoryMenuId) {
+      return undefined;
+    }
+
+    const handleDocumentMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (quickPromptMenuRef.current?.contains(target) ||
+          taskModeMenuRef.current?.contains(target) ||
+          historyMenuRef.current?.contains(target) ||
+          historyMenuPanelRef.current?.contains(target))
+      ) {
+        return;
+      }
+
+      setQuickPromptMenuOpen(false);
+      setTaskModeMenuOpen(false);
+      setOpenHistoryMenuId(null);
+    };
+
+    const handleDocumentKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') {
+        return;
+      }
+
+      setQuickPromptMenuOpen(false);
+      setTaskModeMenuOpen(false);
+      setOpenHistoryMenuId(null);
+    };
+
+    document.addEventListener('mousedown', handleDocumentMouseDown);
+    document.addEventListener('keydown', handleDocumentKeyDown);
+
+    return () => {
+      document.removeEventListener('mousedown', handleDocumentMouseDown);
+      document.removeEventListener('keydown', handleDocumentKeyDown);
+    };
+  }, [openHistoryMenuId, quickPromptMenuOpen, taskModeMenuOpen]);
+
+  const handleExecutionModeChange = React.useCallback((mode: AiopsExecutionMode) => {
+    setAiopsActionError('');
+    setExecutionMode(mode);
+  }, []);
+
+  const getLatestAssistantMessageAnchor = React.useCallback((): string | undefined => {
+    const index = findLastAssistantIndex(messagesRef.current);
+    return index >= 0 ? actionAnchorForMessageIndex(index) : undefined;
+  }, []);
+
+  const startNewConversation = React.useCallback(() => {
+    if (loading && chatAbortControllerRef.current) {
+      stopRequestedRef.current = true;
+      chatAbortControllerRef.current.abort();
+      chatAbortControllerRef.current = null;
+      assistantTextQueueRef.current = '';
+      setLoading(false);
+    }
+
+    saveCurrentConversation();
+    setActiveSessionId(createRunId());
+    setConversationId(undefined);
+    setMessages([]);
+    setSessionActionTargetKeys(new Set());
+    setSessionActionRefs([]);
+    setInput('');
+    setPendingAttachments([]);
+    setAttachmentError('');
+    setAiopsActionError('');
+    setAiopsActionNotice('');
+    setActionCandidateFeedback(null);
+    setQuickPromptMenuOpen(false);
+    setTaskModeMenuOpen(false);
+  }, [loading, saveCurrentConversation]);
+
+  const loadConversation = React.useCallback(
+    (conversation: ConversationHistoryItem) => {
+      if (loading) {
+        return;
+      }
+
+      saveCurrentConversation({ preserveUpdatedAt: true, promote: false });
+      suppressNextHistoryAutosaveRef.current = true;
+      setActiveSessionId(conversation.id);
+      setConversationId(conversation.conversationId);
+      setMessages(conversation.messages);
+      setSessionActionTargetKeys(
+        new Set([
+          ...(conversation.actionTargetKeys ?? []),
+          ...(conversation.actionRefs ?? []).map((actionRef) => actionRef.targetKey),
+        ]),
+      );
+      setSessionActionRefs(conversation.actionRefs ?? []);
+      setInput('');
+      setPendingAttachments([]);
+      setAttachmentError('');
+      setActionCandidateFeedback(null);
+      setQuickPromptMenuOpen(false);
+      setTaskModeMenuOpen(false);
+    },
+    [loading, saveCurrentConversation],
+  );
+
+  const scrollToActionAnchor = React.useCallback((messageAnchor?: string) => {
+    if (!messageAnchor) {
+      return;
+    }
+
+    window.setTimeout(() => {
+      const surface = surfaceRef.current;
+      const target = Array.from(
+        surface?.querySelectorAll<HTMLElement>('[data-action-anchor]') ?? [],
+      ).find((element) => element.getAttribute('data-action-anchor') === messageAnchor);
+
+      if (!target) {
+        return;
+      }
+
+      target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      target.classList.add('komsco-ai__message--action-highlight');
+      window.setTimeout(() => {
+        target.classList.remove('komsco-ai__message--action-highlight');
+      }, 1800);
+    }, 120);
+  }, []);
+
+  const handleHistoryActionRefSelect = React.useCallback(
+    (conversation: ConversationHistoryItem, actionRef: ConversationActionRef) => {
+      if (loading) {
+        return;
+      }
+
+      setOpenHistoryMenuId(null);
+      setHistoryPanelView('chats');
+      setSessionActionRefs(conversation.actionRefs ?? []);
+      setSessionActionTargetKeys(new Set(conversation.actionTargetKeys ?? []));
+
+      if (conversation.id !== activeSessionId) {
+        loadConversation(conversation);
+      }
+
+      scrollToActionAnchor(actionRef.messageAnchor);
+    },
+    [activeSessionId, loadConversation, loading, scrollToActionAnchor],
+  );
+
+  const deleteConversation = React.useCallback(
+    (conversationHistoryId: string) => {
+      setConversationHistory((prev) =>
+        prev.filter((conversation) => conversation.id !== conversationHistoryId),
+      );
+      if (conversationHistoryId === activeSessionId) {
+        startNewConversation();
+      }
+    },
+    [activeSessionId, startNewConversation],
+  );
+
+  const renameConversation = React.useCallback((conversationHistoryId: string, title: string) => {
+    const trimmed = title.trim();
+    if (!trimmed) {
+      return;
+    }
+    setConversationHistory((prev) =>
+      prev.map((conversation) =>
+        conversation.id === conversationHistoryId
+          ? { ...conversation, title: trimmed }
+          : conversation,
+      ),
+    );
+  }, []);
+
+  const toggleConversationPinned = React.useCallback((conversationHistoryId: string) => {
+    setConversationHistory((prev) =>
+      prev.map((conversation) =>
+        conversation.id === conversationHistoryId
+          ? { ...conversation, pinned: !conversation.pinned }
+          : conversation,
+      ),
+    );
+  }, []);
+
+  const scrollToBottom = React.useCallback((behavior: ScrollBehavior = 'smooth') => {
+    const body = bodyRef.current;
+    if (body) {
+      body.scrollTo({ top: body.scrollHeight, behavior });
+    }
+    bodyEndRef.current?.scrollIntoView({ block: 'end', behavior });
+  }, []);
+
+  const handleConversationScroll = React.useCallback((event: React.UIEvent<HTMLDivElement>) => {
+    const target = event.currentTarget;
+    const distanceToBottom = target.scrollHeight - target.scrollTop - target.clientHeight;
+    const nearBottom = distanceToBottom <= SCROLL_BOTTOM_THRESHOLD_PX;
+
+    setStickToBottom(nearBottom);
+    setShowScrollToBottom(!nearBottom);
+  }, []);
+
+  React.useEffect(() => {
+    if (stickToBottom) {
+      scrollToBottom('auto');
+      setShowScrollToBottom(false);
+    } else {
+      setShowScrollToBottom(true);
+    }
+  }, [loading, messages, scrollToBottom, stickToBottom]);
 
   React.useEffect(() => {
     if (!loading) {
@@ -1922,13 +1885,16 @@ const AssistantLauncher: React.FC = () => {
 
     const loadSummary = async () => {
       setClusterSummaryLoading(true);
-      const [summaryResult, statusResult] = await Promise.allSettled([
+      const seq = ++aiopsStatusRequestSeqRef.current;
+      const [summaryResult, statusResult, consoleUserResult] = await Promise.allSettled([
         fetchClusterSummary(),
         fetchAiopsStatus(),
+        fetchConsoleUserSubject(),
       ]);
       if (disposed) {
         return;
       }
+      const isLatestStatusRequest = seq === aiopsStatusRequestSeqRef.current;
 
       if (summaryResult.status === 'fulfilled') {
         setClusterSummary(summaryResult.value);
@@ -1941,15 +1907,39 @@ const AssistantLauncher: React.FC = () => {
         );
       }
 
-      if (statusResult.status === 'fulfilled') {
-        setAiopsStatus(statusResult.value);
-        setAiopsStatusError('');
-      } else {
-        setAiopsStatusError(
-          statusResult.reason instanceof Error
-            ? statusResult.reason.message
-            : 'AIOps status request failed.',
-        );
+      if (isLatestStatusRequest) {
+        if (statusResult.status === 'fulfilled') {
+          setAiopsStatus(statusResult.value);
+          setAiopsStatusError('');
+          const subject = statusResult.value.spec.subject;
+          if (subject) {
+            setAuthSubject(subject);
+            setAuthSubjectError('');
+          } else if (consoleUserResult.status === 'fulfilled') {
+            setAuthSubject(consoleUserResult.value);
+            setAuthSubjectError('');
+          } else {
+            setAuthSubject(null);
+            setAuthSubjectError('Subject not returned by status endpoint.');
+          }
+        } else {
+          setAiopsStatusError(
+            statusResult.reason instanceof Error
+              ? statusResult.reason.message
+              : 'AIOps status request failed.',
+          );
+          if (consoleUserResult.status === 'fulfilled') {
+            setAuthSubject(consoleUserResult.value);
+            setAuthSubjectError('');
+          } else {
+            setAuthSubject(null);
+            setAuthSubjectError(
+              statusResult.reason instanceof Error
+                ? statusResult.reason.message
+                : 'Auth subject request failed.',
+            );
+          }
+        }
       }
 
       setClusterSummaryLoading(false);
@@ -1966,34 +1956,129 @@ const AssistantLauncher: React.FC = () => {
     };
   }, [open]);
 
-  const refreshAiopsRuntimeStatus = React.useCallback(async () => {
+  const refreshAiopsActionCandidates = React.useCallback(async () => {
     try {
-      const status = await fetchAiopsStatus();
-
-      setAiopsStatus(status);
-      setAiopsStatusError('');
-    } catch (error) {
-      setAiopsStatusError(
-        error instanceof Error ? error.message : 'AIOps status request failed.',
-      );
+      const summary = await fetchActionCandidates();
+      const nextCandidates = summary.spec?.candidates ?? [];
+      actionCandidatesRef.current = nextCandidates;
+      setActionCandidates(nextCandidates);
+      return nextCandidates;
+    } catch {
+      // Best-effort: the "조치 계획 생성" button simply won't appear if this fails.
+      return actionCandidatesRef.current;
     }
   }, []);
+
+  React.useEffect(() => {
+    if (!open) {
+      return undefined;
+    }
+
+    let disposed = false;
+
+    const loadActionCandidates = async () => {
+      if (!disposed) {
+        await refreshAiopsActionCandidates();
+      }
+    };
+
+    void loadActionCandidates();
+    const timer = window.setInterval(() => {
+      void loadActionCandidates();
+    }, CLUSTER_SUMMARY_REFRESH_MS);
+
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [open, refreshAiopsActionCandidates]);
+
+  const refreshAiopsRuntimeStatus = React.useCallback(async () => {
+    const seq = ++aiopsStatusRequestSeqRef.current;
+    try {
+      const status = await fetchAiopsStatus();
+      if (seq !== aiopsStatusRequestSeqRef.current) {
+        return null;
+      }
+
+      const mergedStatus = mergeAiopsRecordsIntoStatus(
+        status,
+        optimisticAiopsRecordsRef.current,
+        false,
+      );
+      setAiopsStatus(mergedStatus);
+      setAiopsStatusError('');
+      return mergedStatus;
+    } catch (error) {
+      if (seq !== aiopsStatusRequestSeqRef.current) {
+        return null;
+      }
+      setAiopsStatusError(error instanceof Error ? error.message : 'AIOps status request failed.');
+      return null;
+    }
+  }, []);
+
+  const updateLightspeedStatus = React.useCallback((updates: LightspeedStatusUpdate) => {
+    setAiopsStatus((prev) => {
+      const base = prev ?? createPendingAiopsStatus();
+      const safetyContract =
+        base.spec.safetyContract ?? createPendingAiopsStatus().spec.safetyContract!;
+      const currentStatus = safetyContract.lightspeedStatus ?? {};
+
+      return {
+        ...base,
+        spec: {
+          ...base.spec,
+          safetyContract: {
+            ...safetyContract,
+            lightspeedStatus: {
+              ...currentStatus,
+              ...updates,
+            },
+          },
+        },
+      };
+    });
+  }, []);
+
+  const upsertAiopsRuntimeRecords = React.useCallback(
+    (updates: AiopsRuntimeRecordUpdates) => {
+      optimisticAiopsRecordsRef.current = mergeAiopsRecordUpdates(
+        optimisticAiopsRecordsRef.current,
+        updates,
+      );
+      setAiopsStatus((prev) => {
+        const base = prev ?? createPendingAiopsStatus();
+        return mergeAiopsRecordsIntoStatus(base, updates);
+      });
+    },
+    [],
+  );
 
   const handleAiopsAction = React.useCallback(
     async (record: AiopsRecordView, action: AiopsRecordAction) => {
       if (action.disabledReason) {
+        setAiopsActionError(action.disabledReason);
+        setAiopsActionNotice('');
         return;
       }
       if (!executionModeAllowsActions(executionMode)) {
-        setAiopsActionError('실행 가능 또는 실험 무제한 모드를 선택해야 승인·실행할 수 있습니다.');
+        setAiopsActionError(
+          '읽기 전용 모드에서는 승인·실행을 만들지 않습니다. 실행하려면 실행 가능 또는 실행 무제한을 선택하세요.',
+        );
         return;
       }
 
       const actionId = `${action.step}:${getRecordName(record)}`;
 
+      if (aiopsActionBusyIdRef.current) {
+        return;
+      }
+      aiopsActionBusyIdRef.current = actionId;
       setAiopsActionBusyId(actionId);
       setAiopsActionError('');
       setAiopsActionNotice('');
+      const actionMessageAnchor = getLatestAssistantMessageAnchor();
 
       try {
         if (action.step === 'create-plan') {
@@ -2001,8 +2086,18 @@ const AssistantLauncher: React.FC = () => {
           if (!proposalId) {
             throw new Error('Action proposal id is missing.');
           }
-          await createActionPlan(proposalId);
+          const plan = await createActionPlan(proposalId);
+          upsertAiopsRuntimeRecords({ sealedActionPlans: [plan] });
           setAiopsActionNotice('Action plan을 생성했습니다.');
+          const targetKey = getRecordTargetLabel(record);
+          setSessionActionTargetKeys((prev) => new Set(prev).add(targetKey));
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              plan,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
         }
 
         if (action.step === 'approve-plan') {
@@ -2011,43 +2106,254 @@ const AssistantLauncher: React.FC = () => {
           if (!planId || !planDigest) {
             throw new Error('Action plan id 또는 digest가 없습니다.');
           }
-          await approveActionPlan(planId, planDigest);
+          const approval = await approveActionPlan(planId, planDigest);
+          upsertAiopsRuntimeRecords({ approvalDecisions: [approval] });
           setAiopsActionNotice('Action plan을 승인했습니다.');
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              approval,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
+        }
+
+        if (action.step === 'approve-execute-plan') {
+          if (executionMode !== 'unrestricted') {
+            setAiopsActionError('승인과 실행을 한 번에 처리하는 동작은 실행 무제한 모드에서만 가능합니다.');
+            return;
+          }
+          if (!canUseUnrestrictedCommands(aiopsStatus)) {
+            setAiopsActionError('Gateway가 실행 무제한 capability를 허용하지 않아 자동 승인 후 실행을 보낼 수 없습니다.');
+            return;
+          }
+          const planId = getRecordName(record);
+          const planDigest = getPlanDigest(record);
+          if (!planId || !planDigest) {
+            throw new Error('Action plan id 또는 digest가 없습니다.');
+          }
+          const approval = await approveActionPlan(planId, planDigest, 'lab-auto-unrestricted');
+          const approvalId = getRecordName(approval);
+          if (!approvalId) {
+            throw new Error('자동 승인 id가 없습니다.');
+          }
+          const execution = await executeApprovedAction(approvalId, planId, planDigest);
+          const executedApproval = approvalRecordWithExecutedStatus(approval, execution);
+          upsertAiopsRuntimeRecords({
+            approvalDecisions: [executedApproval],
+            executionRecords: [execution],
+          });
+          setAiopsActionNotice('실행 무제한 모드로 자동 승인 후 실행했습니다.');
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              executedApproval,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              execution,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
+        }
+
+        if (action.step === 'reject-plan') {
+          const planId = getRecordName(record);
+          const planDigest = getPlanDigest(record);
+          if (!planId || !planDigest) {
+            throw new Error('Action plan id 또는 digest가 없습니다.');
+          }
+          const rejection = await rejectActionPlan(planId, planDigest);
+          upsertAiopsRuntimeRecords({ approvalDecisions: [rejection] });
+          setAiopsActionNotice('Action plan을 거절 기록했습니다.');
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              rejection,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
         }
 
         if (action.step === 'execute-approval') {
-          const approvalId = getApprovalId(record);
-          const planDigest = getApprovalPlanDigest(record);
-          const plan = findPlanByDigest(aiopsStatus?.spec.records.sealedActionPlans ?? [], planDigest);
+          const recordPlanDigest = getPlanDigest(record);
+          const planDigest = getApprovalPlanDigest(record) || recordPlanDigest;
+          const linkedApproval =
+            recordPlanDigest && aiopsStatus
+              ? aiopsStatus.spec.records.approvalDecisions.find(
+                  (item) => getApprovalPlanDigest(item) === recordPlanDigest,
+                )
+              : undefined;
+          const approvalId = getApprovalId(linkedApproval ?? record);
+          const plan = findPlanByDigest(
+            aiopsStatus?.spec.records.sealedActionPlans ?? [],
+            planDigest,
+          );
           const planId = plan ? getRecordName(plan) : '';
           if (!approvalId || !planId || !planDigest) {
             throw new Error('Approval 또는 연결된 action plan 정보가 없습니다.');
           }
-          await executeApprovedAction(approvalId, planId, planDigest);
-          setAiopsActionNotice('승인된 조치를 실행했습니다.');
+          const execution = await executeApprovedAction(approvalId, planId, planDigest);
+          const executedApproval = approvalRecordWithExecutedStatus(linkedApproval ?? record, execution);
+          upsertAiopsRuntimeRecords({
+            approvalDecisions: [executedApproval],
+            executionRecords: [execution],
+          });
+          setAiopsActionNotice(
+            isReviewOnlyActionRecord(execution)
+              ? '검토 기록을 남겼습니다. 클러스터 변경은 실행하지 않았습니다.'
+              : '승인된 조치를 실행했습니다.',
+          );
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              executedApproval,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              execution,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
         }
 
         await refreshAiopsRuntimeStatus();
       } catch (error) {
-        setAiopsActionError(error instanceof Error ? error.message : 'AIOps action failed.');
+        setAiopsActionError(aiopsActionErrorMessage(error));
       } finally {
+        aiopsActionBusyIdRef.current = '';
         setAiopsActionBusyId('');
       }
     },
-    [aiopsStatus, executionMode, refreshAiopsRuntimeStatus],
+    [
+      aiopsStatus,
+      executionMode,
+      getLatestAssistantMessageAnchor,
+      refreshAiopsRuntimeStatus,
+      upsertAiopsRuntimeRecords,
+      upsertSessionActionRef,
+    ],
+  );
+
+	  const handleCreateActionPlanFromChat = React.useCallback(
+	    async (candidate: AiopsActionCandidate) => {
+      if (!executionModeAllowsActions(executionMode)) {
+        const message = '읽기 전용: 후보만 표시';
+        setAiopsActionNotice('');
+        setAiopsActionError(message);
+        setActionCandidateFeedback({
+          candidateId: candidate.id,
+          message,
+          tone: 'error',
+        });
+        return;
+      }
+	      if (candidate.planDisabledReason) {
+	        setAiopsActionNotice('');
+	        setAiopsActionError(candidate.planDisabledReason);
+        setActionCandidateFeedback({
+          candidateId: candidate.id,
+          message: candidate.planDisabledReason,
+          tone: 'error',
+        });
+	        return;
+	      }
+	      if (busyActionCandidateIdRef.current) {
+	        return;
+	      }
+      busyActionCandidateIdRef.current = candidate.id;
+      setBusyActionCandidateId(candidate.id);
+      setAiopsActionError('');
+      setAiopsActionNotice('');
+      setActionCandidateFeedback({
+        candidateId: candidate.id,
+        message: 'Action Plan 생성 중입니다.',
+        tone: 'pending',
+      });
+      const actionMessageAnchor = getLatestAssistantMessageAnchor();
+
+      try {
+        const result = await createActionCandidatePlan(candidate);
+        upsertAiopsRuntimeRecords({
+          actionProposals: result.spec?.proposal ? [result.spec.proposal] : undefined,
+          sealedActionPlans: result.spec?.plan ? [result.spec.plan] : undefined,
+        });
+        const createdMessage =
+          'Action Plan을 생성했습니다. 아래 카드에서 승인 또는 실행을 이어갈 수 있습니다.';
+        setAiopsActionNotice(createdMessage);
+        setActionCandidateFeedback({
+          candidateId: candidate.id,
+          message: createdMessage,
+          tone: 'success',
+        });
+        const targetKey = targetKeyFromParts(candidate.target?.namespace, candidate.target?.name);
+        setSessionActionTargetKeys((prev) => new Set(prev).add(targetKey));
+        upsertSessionActionRef(
+          result.spec?.plan
+            ? {
+                ...conversationActionRefFromRecord(
+                  result.spec.plan,
+                  executionMode,
+                  actionMessageAnchor,
+                ),
+                candidateId: candidate.id,
+              }
+            : conversationActionRefFromCandidate(candidate, actionMessageAnchor),
+        );
+        const refreshedStatus = await refreshAiopsRuntimeStatus();
+        const linkedPlanDigest =
+          result.spec?.planDigest || (result.spec?.plan ? getPlanDigest(result.spec.plan) : '');
+        const highestRecord = highestLifecycleRecordForPlanDigest(refreshedStatus, linkedPlanDigest);
+        if (highestRecord) {
+          upsertSessionActionRef(
+            conversationActionRefFromRecord(
+              highestRecord,
+              executionMode,
+              actionMessageAnchor,
+            ),
+          );
+        }
+      } catch (error) {
+        const message = aiopsActionErrorMessage(error);
+        setAiopsActionError(message);
+        setActionCandidateFeedback({
+          candidateId: candidate.id,
+          message,
+          tone: 'error',
+        });
+      } finally {
+        busyActionCandidateIdRef.current = '';
+        setBusyActionCandidateId('');
+      }
+    },
+    [
+      executionMode,
+      getLatestAssistantMessageAnchor,
+      refreshAiopsRuntimeStatus,
+      upsertAiopsRuntimeRecords,
+      upsertSessionActionRef,
+    ],
   );
 
   const appendAssistantText = React.useCallback((content: string) => {
     setMessages((prev) => {
       const assistantIndex = findLastAssistantIndex(prev);
       if (assistantIndex < 0) {
-        return [...prev, { role: 'assistant', content }];
+        return [...prev, { role: 'assistant', content, streaming: true, timestamp: Date.now() }];
       }
 
       const next = [...prev];
       next[assistantIndex] = {
         ...next[assistantIndex],
         content: next[assistantIndex].content + content,
+        streaming: true,
+        timestamp: next[assistantIndex].timestamp ?? Date.now(),
       };
 
       return next;
@@ -2073,81 +2379,213 @@ const AssistantLauncher: React.FC = () => {
 
     assistantTextQueueRef.current = '';
     appendAssistantText(queuedText);
+    const resolvers = assistantTextDrainResolversRef.current;
+    assistantTextDrainResolversRef.current = [];
+    resolvers.forEach((resolve) => resolve());
   }, [appendAssistantText, clearAssistantTypewriterTimer]);
 
-  const flushAssistantTextQueue = React.useCallback(() => {
-    assistantTypewriterTimerRef.current = undefined;
-
-    const queuedText = assistantTextQueueRef.current;
-    if (!queuedText) {
-      return;
-    }
-
-    const queuedChars = Array.from(queuedText);
-    const chunkSize = getTypewriterChunkSize(queuedText);
-    const visibleChunk = queuedChars.slice(0, chunkSize).join('');
-
-    assistantTextQueueRef.current = queuedChars.slice(chunkSize).join('');
-    appendAssistantText(visibleChunk);
-
-    if (assistantTextQueueRef.current) {
-      assistantTypewriterTimerRef.current = window.setTimeout(
-        flushAssistantTextQueue,
-        ASSISTANT_TYPEWRITER_INTERVAL_MS,
-      );
-    }
-  }, [appendAssistantText]);
-
-  const scheduleAssistantTextFlush = React.useCallback(() => {
+  const scheduleAssistantTextDrain = React.useCallback(() => {
     if (assistantTypewriterTimerRef.current !== undefined) {
       return;
     }
 
-    assistantTypewriterTimerRef.current = window.setTimeout(
-      flushAssistantTextQueue,
-      ASSISTANT_TYPEWRITER_INTERVAL_MS,
-    );
-  }, [flushAssistantTextQueue]);
+    const drain = () => {
+      const queuedText = assistantTextQueueRef.current;
+      if (!queuedText) {
+        assistantTypewriterTimerRef.current = undefined;
+        const resolvers = assistantTextDrainResolversRef.current;
+        assistantTextDrainResolversRef.current = [];
+        resolvers.forEach((resolve) => resolve());
+        return;
+      }
+
+      const chunk = queuedText.slice(0, ASSISTANT_TYPEWRITER_CHARS);
+      assistantTextQueueRef.current = queuedText.slice(chunk.length);
+      appendAssistantText(chunk);
+      assistantTypewriterTimerRef.current = window.setTimeout(
+        drain,
+        ASSISTANT_TYPEWRITER_INTERVAL_MS,
+      );
+    };
+
+    assistantTypewriterTimerRef.current = window.setTimeout(drain, 0);
+  }, [appendAssistantText]);
 
   const enqueueAssistantText = React.useCallback(
     (content: string) => {
       assistantTextQueueRef.current += content;
-      scheduleAssistantTextFlush();
+      scheduleAssistantTextDrain();
     },
-    [scheduleAssistantTextFlush],
+    [scheduleAssistantTextDrain],
   );
 
   const waitForAssistantTextQueue = React.useCallback(async () => {
-    while (
-      assistantTextQueueRef.current ||
-      assistantTypewriterTimerRef.current !== undefined
-    ) {
-      await new Promise((resolve) => {
-        window.setTimeout(resolve, ASSISTANT_TYPEWRITER_INTERVAL_MS);
-      });
+    if (!assistantTextQueueRef.current && assistantTypewriterTimerRef.current === undefined) {
+      return;
     }
-  }, []);
+
+    await new Promise<void>((resolve) => {
+      assistantTextDrainResolversRef.current.push(resolve);
+      scheduleAssistantTextDrain();
+    });
+  }, [scheduleAssistantTextDrain]);
 
   React.useEffect(
     () => () => {
       clearAssistantTypewriterTimer();
+      const resolvers = assistantTextDrainResolversRef.current;
+      assistantTextDrainResolversRef.current = [];
+      resolvers.forEach((resolve) => resolve());
     },
     [clearAssistantTypewriterTimer],
   );
 
-  const copyMessage = React.useCallback((message: Message, index: number) => {
-    const text = message.content.trim();
-    if (!text || !navigator.clipboard) {
+  const copyMessage = React.useCallback(
+    (message: Message, index: number) => {
+      const redactedContent = redactSensitiveText(
+        stripDefaultEvidenceAppendix(message.content).trim(),
+      );
+      const text = `${redactedContent}${buildEvidenceCopyText(
+        message.evidenceFooter,
+        uiLanguage,
+      )}`.trim();
+      if (!text) {
+        return;
+      }
+
+      void writeClipboardText(text).then((copied) => {
+        if (!copied) {
+          return;
+        }
+        setCopiedMessageIndex(index);
+        window.setTimeout(() => {
+          setCopiedMessageIndex((current) => (current === index ? null : current));
+        }, 1400);
+      });
+    },
+    [uiLanguage],
+  );
+
+  const editMessageForResend = React.useCallback((message: Message) => {
+    const draft = stripDefaultEvidenceAppendix(message.content).trim();
+    if (!draft) {
       return;
     }
-
-    void navigator.clipboard.writeText(text).then(() => {
-      setCopiedMessageIndex(index);
-      window.setTimeout(() => {
-        setCopiedMessageIndex((current) => (current === index ? null : current));
-      }, 1400);
-    });
+    setInput(draft);
+    setPendingAttachments(message.attachments ?? []);
+    window.setTimeout(() => {
+      surfaceRef.current?.querySelector<HTMLTextAreaElement>('textarea')?.focus();
+    }, 0);
   }, []);
+
+  const persistMessageFeedback = React.useCallback(
+    (
+      index: number,
+      message: Message,
+      feedback: MessageFeedbackChoice,
+      optionalComment?: string,
+    ) => {
+      const messageId = `${activeSessionId}:${index}:${message.timestamp ?? 'pending'}`;
+      const submittedAt = new Date().toISOString();
+      const feedbackSource = publicFeedbackSource(message);
+      const payload: ChatFeedbackPayload = {
+        answerContract: publicFeedbackAnswerContract(message),
+        answerSource: feedbackSource,
+        conversationId: conversationId ?? activeSessionId,
+        feedbackId: `feedback-${messageId.replace(/[^a-zA-Z0-9-]+/g, '-')}-${feedback}`,
+        intent: message.toolPlan?.taskType,
+        messageId,
+        mode: executionMode,
+        optionalComment: optionalComment?.trim() || undefined,
+        rating: feedback,
+        route: window.location.pathname,
+        source: feedbackSource,
+        timestamp: submittedAt,
+      };
+
+      writeStoredMessageFeedback(payload);
+      void submitChatFeedback(payload)
+        .then(() => refreshAiopsRuntimeStatus())
+        .catch((error) => {
+          // Feedback is already kept locally; gateway persistence is best-effort during local tests.
+          // eslint-disable-next-line no-console
+          console.warn('AIOps feedback persistence failed', error);
+        });
+    },
+    [activeSessionId, conversationId, executionMode, refreshAiopsRuntimeStatus],
+  );
+
+  const toggleMessageFeedback = React.useCallback(
+    (index: number, feedback: MessageFeedbackChoice) => {
+      const currentMessage = messagesRef.current[index];
+      const messageId = `${activeSessionId}:${index}:${currentMessage?.timestamp ?? 'pending'}`;
+      const clearingFeedback =
+        currentMessage?.role === 'assistant' && currentMessage.feedback === feedback;
+
+      setMessages((prev) => {
+        const message = prev[index];
+        if (!message || message.role !== 'assistant') {
+          return prev;
+        }
+        const next = [...prev];
+        const nextMessage = { ...message };
+        if (nextMessage.feedback === feedback) {
+          delete nextMessage.feedback;
+          delete nextMessage.feedbackAt;
+          delete nextMessage.feedbackComment;
+        } else {
+          const previousFeedback = nextMessage.feedback;
+          nextMessage.feedback = feedback;
+          nextMessage.feedbackAt = Date.now();
+          if (previousFeedback && previousFeedback !== feedback) {
+            delete nextMessage.feedbackComment;
+          }
+        }
+        next[index] = nextMessage;
+        return next;
+      });
+
+      if (!currentMessage || currentMessage.role !== 'assistant') {
+        return;
+      }
+
+      if (clearingFeedback) {
+        removeStoredMessageFeedback(messageId, feedback);
+        return;
+      }
+
+      // Selecting thumbs up/down only opens the tester comment form. Persisting
+      // happens after the user writes the note and presses save, so the UI does
+      // not claim "saved" for an empty review.
+    },
+    [activeSessionId],
+  );
+
+  const submitMessageFeedbackComment = React.useCallback(
+    (index: number, comment: string) => {
+      const currentMessage = messagesRef.current[index];
+      if (!currentMessage || currentMessage.role !== 'assistant' || !currentMessage.feedback) {
+        return;
+      }
+
+      const normalizedComment = comment.trim();
+      setMessages((prev) => {
+        const message = prev[index];
+        if (!message || message.role !== 'assistant') {
+          return prev;
+        }
+        const next = [...prev];
+        next[index] = {
+          ...message,
+          feedbackComment: normalizedComment || undefined,
+        };
+        return next;
+      });
+
+      persistMessageFeedback(index, currentMessage, currentMessage.feedback, normalizedComment);
+    },
+    [persistMessageFeedback],
+  );
 
   const upsertProgressStep = React.useCallback((step: ProgressStep) => {
     setMessages((prev) => {
@@ -2214,56 +2652,38 @@ const AssistantLauncher: React.FC = () => {
     });
   }, []);
 
-  const addImageFiles = React.useCallback(
-    async (files: File[]) => {
-      const imageFiles = files.filter((file) => ACCEPTED_IMAGE_MIME_TYPES.has(file.type));
-
-      if (imageFiles.length === 0) {
-        setAttachmentError('지원되는 이미지 형식은 PNG, JPEG, WebP, GIF입니다.');
-        return;
+  const finalizeRunningProgressSteps = React.useCallback((summary = '응답 완료') => {
+    setMessages((prev) => {
+      const assistantIndex = findLastAssistantIndex(prev);
+      if (assistantIndex < 0) {
+        return prev;
       }
 
-      const nextCount = pendingAttachments.length + imageFiles.length;
-      if (nextCount > MAX_IMAGE_ATTACHMENTS) {
-        setAttachmentError(`이미지는 최대 ${MAX_IMAGE_ATTACHMENTS}개까지 첨부할 수 있습니다.`);
-        return;
-      }
+      const next = [...prev];
+      const message = next[assistantIndex];
 
-      const tooLarge = imageFiles.find((file) => file.size > MAX_IMAGE_ATTACHMENT_BYTES);
-      if (tooLarge) {
-        setAttachmentError(
-          `${tooLarge.name} 파일이 너무 큽니다. 이미지당 최대 ${formatFileSize(
-            MAX_IMAGE_ATTACHMENT_BYTES,
-          )}까지 가능합니다.`,
-        );
-        return;
-      }
+      next[assistantIndex] = {
+        ...message,
+        progressSteps: message.progressSteps?.map((step) => {
+          if (step.status !== 'running') {
+            return step;
+          }
 
-      const currentTotal = pendingAttachments.reduce((total, item) => total + item.size, 0);
-      const nextTotal = imageFiles.reduce((total, file) => total + file.size, currentTotal);
-      if (nextTotal > MAX_IMAGE_ATTACHMENT_TOTAL_BYTES) {
-        setAttachmentError(
-          `첨부 이미지 합계는 최대 ${formatFileSize(MAX_IMAGE_ATTACHMENT_TOTAL_BYTES)}까지 가능합니다.`,
-        );
-        return;
-      }
+          const endedAt = Date.now();
 
-      try {
-        const attachments = await Promise.all(imageFiles.map(readImageAttachment));
-        setPendingAttachments((prev) => [...prev, ...attachments]);
-        setAttachmentError('');
-      } catch (error) {
-        setAttachmentError(
-          error instanceof Error ? error.message : '이미지 파일을 읽지 못했습니다.',
-        );
-      }
-    },
-    [pendingAttachments],
-  );
+          return {
+            ...step,
+            detail: step.detail || summary,
+            elapsedMs: endedAt - step.startedAt,
+            endedAt,
+            status: 'completed',
+            summary,
+          };
+        }),
+      };
 
-  const removeAttachment = React.useCallback((id: string) => {
-    setPendingAttachments((prev) => prev.filter((item) => item.id !== id));
-    setAttachmentError('');
+      return next;
+    });
   }, []);
 
   const handleFileInputChange = React.useCallback(
@@ -2278,8 +2698,8 @@ const AssistantLauncher: React.FC = () => {
 
   const handlePaste = React.useCallback(
     (event: React.ClipboardEvent<HTMLTextAreaElement>) => {
-      const files = Array.from(event.clipboardData.files ?? []);
-      const hasImage = files.some((file) => ACCEPTED_IMAGE_MIME_TYPES.has(file.type));
+      const files = filesFromClipboardData(event.clipboardData);
+      const hasImage = files.some(isAcceptedImageFile);
 
       if (!hasImage) {
         return;
@@ -2295,7 +2715,7 @@ const AssistantLauncher: React.FC = () => {
     (event: React.DragEvent<HTMLDivElement>) => {
       event.preventDefault();
       setDragActive(false);
-      void addImageFiles(Array.from(event.dataTransfer.files ?? []));
+      void addImageFiles(filesFromClipboardData(event.dataTransfer));
     },
     [addImageFiles],
   );
@@ -2304,28 +2724,48 @@ const AssistantLauncher: React.FC = () => {
     async (prompt?: string) => {
       const question = (prompt ?? input).trim();
       const attachments = [...pendingAttachments];
+      const activeDraftPageContext = draftPageContext;
+      const requestExecutionMode = executionMode;
 
       if ((!question && attachments.length === 0) || loading) {
         return;
       }
 
+      setStickToBottom(true);
+      setShowScrollToBottom(false);
       setInput('');
       setPendingAttachments([]);
+      setDraftPageContext(undefined);
       setAttachmentError('');
-      setLoading(true);
+      setActionCandidateFeedback(null);
+      setQuickPromptMenuOpen(false);
+      setTaskModeMenuOpen(false);
+      flushReactSync(() => setLoading(true));
+      const loadingStartedAt = Date.now();
       flushAssistantTextQueueNow();
+      window.setTimeout(() => scrollToBottom('auto'), 0);
       const recentMessages = buildRecentContextMessages(messages);
+      const messageTimestamp = Date.now();
       setMessages((prev) => [
         ...prev,
-        { role: 'user', attachments, content: question },
-        { role: 'assistant', content: '', progressSteps: [] },
+        { role: 'user', attachments, content: question, timestamp: messageTimestamp },
+        { role: 'assistant', content: '', progressSteps: [], streaming: true },
       ]);
 
+      const abortController = new AbortController();
+      chatAbortControllerRef.current = abortController;
+      stopRequestedRef.current = false;
+
       try {
+        await new Promise((resolve) => window.setTimeout(resolve, 0));
         const runId = createRunId();
         const pageContext = {
           ...buildConsolePageContext(),
-          aiopsExecutionMode: executionMode,
+          aiopsExecutionMode: requestExecutionMode,
+          aiopsDemoCycle: activeDraftPageContext,
+          aiopsTaskMode: assistantTaskMode,
+          aiopsTaskModeLabel: selectedTaskMode.label,
+          aiopsUiLanguage: uiLanguage,
         };
         const activeStepIdsByName = new Map<string, string>();
         const activeStepStartedAt = new Map<string, number>();
@@ -2336,6 +2776,11 @@ const AssistantLauncher: React.FC = () => {
         let responseWaitSequence = 0;
         let answerStreamStartedAt: number | undefined;
         let runLoopStartedAt: number | undefined;
+        let runCompleted = false;
+        let fallbackAnswerSeen = false;
+        let clarificationAnswerSeen = false;
+        let copilotReplySeen = false;
+        let lightspeedStageSeen = false;
         let stepSequence = 0;
 
         const upsertGatewayPrepStep = (status: ProgressStatus) => {
@@ -2368,13 +2813,13 @@ const AssistantLauncher: React.FC = () => {
           responseWaitStartedAt = now;
           responseWaitStepId = id;
           upsertProgressStep({
-            detail: 'OpenShift Lightspeed가 실제 응답 스트림을 시작하기를 기다리는 중입니다.',
+            detail: 'Gateway 또는 모델이 다음 답변 조각을 준비하는 중입니다.',
             id,
             name: RESPONSE_WAIT_STEP_ID,
             startedAt: now,
             status: 'running',
-            summary: '모델 응답 대기',
-            title: 'AI 응답 대기',
+            summary: '모델 답변 생성 중',
+            title: '모델 답변 생성',
           });
         };
 
@@ -2393,7 +2838,7 @@ const AssistantLauncher: React.FC = () => {
             startedAt: responseWaitStartedAt,
             status: 'completed',
             summary,
-            title: 'AI 응답 대기',
+            title: '모델 답변 생성',
           });
           responseWaitStartedAt = undefined;
           responseWaitStepId = undefined;
@@ -2407,13 +2852,13 @@ const AssistantLauncher: React.FC = () => {
           const now = Date.now();
           answerStreamStartedAt = now;
           upsertProgressStep({
-            detail: '응답 본문 스트림을 수신하고 화면에 렌더링합니다.',
+            detail: '답변 본문을 스트리밍으로 받아 대화창에 작성합니다.',
             id: ANSWER_STREAM_STEP_ID,
             name: ANSWER_STREAM_STEP_ID,
             startedAt: now,
             status: 'running',
-            summary: '본문 스트리밍',
-            title: '답변 생성',
+            summary: '답변 작성 중',
+            title: '답변 작성',
           });
         };
 
@@ -2424,15 +2869,15 @@ const AssistantLauncher: React.FC = () => {
 
           const now = Date.now();
           upsertProgressStep({
-            detail: '응답 본문 스트리밍이 완료되었습니다.',
+            detail: '답변 본문 표시가 완료되었습니다.',
             elapsedMs: now - answerStreamStartedAt,
             endedAt: now,
             id: ANSWER_STREAM_STEP_ID,
             name: ANSWER_STREAM_STEP_ID,
             startedAt: answerStreamStartedAt,
             status: 'completed',
-            summary: '본문 스트리밍 완료',
-            title: '답변 생성',
+            summary: '답변 작성 완료',
+            title: '답변 작성',
           });
           answerStreamStartedAt = undefined;
         };
@@ -2462,6 +2907,9 @@ const AssistantLauncher: React.FC = () => {
           const completed = event.stage === 'completed';
 
           runLoopStartedAt = startedAt;
+          if (completed) {
+            runCompleted = true;
+          }
 
           upsertProgressStep({
             detail: event.message,
@@ -2527,21 +2975,179 @@ const AssistantLauncher: React.FC = () => {
           });
         };
 
-        for await (const event of streamChat({
-          attachments,
-          conversationId,
-          message: question,
-          pageContext,
-          recentMessages,
-          runId,
-        })) {
+        for await (const event of streamChat(
+          {
+            attachments,
+            conversationId,
+            language: uiLanguage,
+            message: question,
+            pageContext,
+            recentMessages,
+            runId,
+          },
+          { signal: abortController.signal },
+        )) {
           if (event.type === 'run_status') {
             handleRunStatusEvent(event);
+            if (event.stage === 'lightspeed') {
+              lightspeedStageSeen = true;
+              updateLightspeedStatus({
+                fallbackActive: false,
+                lastContextDigest: event.gatewayContextDigest,
+                lastStatus: 'started',
+                streamProbe: 'started',
+              });
+              setMessages((prev) => markLastAssistantSource(prev, 'ols', event.gatewayContextDigest));
+            }
+            if (
+              event.stage === 'completed' &&
+              !lightspeedStageSeen &&
+              !fallbackAnswerSeen &&
+              !clarificationAnswerSeen &&
+              !copilotReplySeen
+            ) {
+              updateLightspeedStatus({
+                fallbackActive: false,
+                lastStatus: 'gateway_direct',
+                streamProbe: 'not_used',
+              });
+              setMessages((prev) =>
+                markLastAssistantSource(prev, 'gateway_direct', event.gatewayContextDigest),
+              );
+            }
+          }
+
+          if (event.type === 'tool_plan') {
+            const now = Date.now();
+            upsertProgressStep({
+              detail:
+                event.status === 'success'
+                  ? '질문을 조회 계획으로 분해하고 필요한 확인 순서를 고정했습니다.'
+                  : '질문별 조회 계획 검증에 실패했습니다. 답변은 부족한 확인 결과를 명시해야 합니다.',
+              elapsedMs: 0,
+              endedAt: now,
+              id: RCA_PLAN_STEP_ID,
+              name: 'runtime_tool_plan',
+              startedAt: now,
+              status: event.status === 'success' ? 'completed' : 'failed',
+              summary: event.status === 'success' ? '조회 계획 생성' : '조회 계획 실패',
+              title: '조회 계획',
+            });
+            setAiopsStatus((prev) => {
+              const base = prev ?? createPendingAiopsStatus();
+              const safetyContract =
+                base.spec.safetyContract ?? createPendingAiopsStatus().spec.safetyContract!;
+              return {
+                ...base,
+                spec: {
+                  ...base.spec,
+                  safetyContract: {
+                    ...safetyContract,
+                    toolPlanStatus: {
+                      latestRuntimePlan: event.plan,
+                      source: 'chat_stream',
+                      status: event.status === 'success' ? 'runtime_generated' : 'runtime_failed',
+                    },
+                  },
+                },
+              };
+            });
+            setMessages((prev) =>
+              attachToolPlanToLastAssistant(prev, buildToolPlanFooter(event.plan)),
+            );
+          }
+
+          if (event.type === 'rca_context') {
+            const now = Date.now();
+            const evidenceFooter = buildEvidenceFooter(
+              event.context,
+              event.evidenceStatus,
+              event.status,
+            );
+            upsertProgressStep({
+              detail:
+                event.phase === 'post_answer'
+                  ? '최종 답변의 확인 결과를 정리했습니다.'
+                  : '답변 전에 조회 결과와 추가 확인 항목을 정리했습니다.',
+              elapsedMs: 0,
+              endedAt: now,
+              id: `${RCA_CONTEXT_STEP_ID}-${event.phase || 'unknown'}`,
+              name: 'rca_context',
+              startedAt: now,
+              status: event.status === 'success' ? 'completed' : 'failed',
+              summary:
+                event.status === 'success'
+                  ? rcaContextPhaseLabel(event.phase)
+                  : '확인 결과 정리 실패',
+              title: '확인 결과',
+            });
+            setMessages((prev) => attachEvidenceFooterToLastAssistant(prev, evidenceFooter));
+            setAiopsStatus((prev) => {
+              const base = prev ?? createPendingAiopsStatus();
+              const safetyContract =
+                base.spec.safetyContract ?? createPendingAiopsStatus().spec.safetyContract!;
+              return {
+                ...base,
+                spec: {
+                  ...base.spec,
+                  safetyContract: {
+                    ...safetyContract,
+                    evidenceStatus: event.evidenceStatus ?? safetyContract.evidenceStatus,
+                    rcaContextStatus: {
+                      digest:
+                        event.context && typeof event.context === 'object'
+                          ? String(
+                              (
+                                (event.context as Record<string, unknown>).metadata as
+                                  | Record<string, unknown>
+                                  | undefined
+                              )?.digest ?? '',
+                            )
+                          : '',
+                      latestContext: event.context,
+                      source: 'chat_stream',
+                      status: event.status === 'success' ? 'available' : 'failed',
+                    },
+                  },
+                },
+              };
+            });
           }
 
           if (event.type === 'text') {
+            if (event.answerContract) {
+              setMessages((prev) => markLastAssistantAnswerContract(prev, event.answerContract));
+            }
+            if (event.fallbackAnswer || event.source === 'gateway_fallback') {
+              fallbackAnswerSeen = true;
+              setMessages((prev) => markLastAssistantFallback(prev, event.gatewayContextDigest));
+              updateLightspeedStatus({
+                fallbackActive: true,
+                lastContextDigest: event.gatewayContextDigest,
+                lastStatus: event.streamProbe ?? 'failed',
+                streamProbe: event.streamProbe ?? 'failed',
+              });
+            } else if (event.source === 'copilot_clarification') {
+              clarificationAnswerSeen = true;
+              setMessages((prev) =>
+                markLastAssistantSource(prev, 'copilot_clarification', event.gatewayContextDigest),
+              );
+            } else if (event.source === 'copilot_reply') {
+              copilotReplySeen = true;
+              setMessages((prev) =>
+                markLastAssistantSource(prev, 'copilot_reply', event.gatewayContextDigest),
+              );
+            } else {
+              setMessages((prev) =>
+                markLastAssistantSource(
+                  prev,
+                  lightspeedStageSeen ? 'ols' : 'gateway_direct',
+                  event.gatewayContextDigest,
+                ),
+              );
+            }
             if (event.content.trim()) {
-              finishResponseWaitStep('본문 스트리밍 시작');
+              finishResponseWaitStep('답변 작성 시작');
               startAnswerStreamStep();
             }
             enqueueAssistantText(event.content);
@@ -2563,9 +3169,19 @@ const AssistantLauncher: React.FC = () => {
               continue;
             }
 
+            if (normalizeToolName(event.name) === 'lightspeed_stream' && event.fallbackAnswer) {
+              fallbackAnswerSeen = true;
+              updateLightspeedStatus({
+                fallbackActive: true,
+                lastContextDigest: event.gatewayContextDigest,
+                lastError: event.detail ?? event.summary ?? '',
+                lastStatus: 'failed',
+                streamProbe: 'failed',
+              });
+            }
+
             finishResponseWaitStep(`${formatToolTitle(event.name)} 완료`);
             finishProgressStep(event);
-            startResponseWaitStep();
           }
 
           if (event.type === 'error') {
@@ -2577,6 +3193,7 @@ const AssistantLauncher: React.FC = () => {
               {
                 role: 'system',
                 content: event.message || 'AI response failed.',
+                timestamp: Date.now(),
               },
             ]);
           }
@@ -2587,344 +3204,599 @@ const AssistantLauncher: React.FC = () => {
         }
         finishResponseWaitStep('스트림 종료');
         await waitForAssistantTextQueue();
+        setMessages((prev) => markLastAssistantStreaming(prev, false));
         finishAnswerStreamStep();
+        finalizeRunningProgressSteps('답변 완료');
+        await refreshAiopsRuntimeStatus();
+        const refreshedActionCandidates = await refreshAiopsActionCandidates();
+        let matchedActionCandidatesForAnswer: AiopsActionCandidate[] = [];
+        setMessages((prev) => {
+          const assistantIndex = findLastAssistantIndex(prev);
+          if (assistantIndex < 0) {
+            return prev;
+          }
+
+          const latestAssistantContent = prev[assistantIndex].content;
+          matchedActionCandidatesForAnswer = matchActionCandidatesForMessage(
+            latestAssistantContent,
+            refreshedActionCandidates,
+          );
+          if (matchedActionCandidatesForAnswer.length === 0) {
+            return prev;
+          }
+
+          const next = [...prev];
+          next[assistantIndex] = {
+            ...next[assistantIndex],
+            actionCandidates: matchedActionCandidatesForAnswer,
+          };
+          return next;
+        });
+        if (autoProposeActionsAllowedRef.current) {
+          matchedActionCandidatesForAnswer
+            .filter((candidate) => !candidate.planDisabledReason)
+            .forEach((candidate) => {
+              void handleCreateActionPlanFromChat(candidate);
+            });
+        }
+        if (runCompleted) {
+          void onRunComplete?.();
+        }
       } catch (error) {
+        const stopped =
+          stopRequestedRef.current || (error instanceof Error && error.name === 'AbortError');
+
         flushAssistantTextQueueNow();
-        markRunningProgressFailed(error instanceof Error ? error.message : 'AI response failed.');
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: 'system',
-            content: error instanceof Error ? error.message : 'AI response failed.',
-          },
-        ]);
+        if (stopped) {
+          markRunningProgressFailed('사용자가 응답 생성을 중지했습니다.');
+          setMessages((prev) =>
+            markLastAssistantStreaming(
+              setLastAssistantContentIfEmpty(prev, '응답 생성을 중지했습니다.'),
+              false,
+            ),
+          );
+        } else {
+          markRunningProgressFailed(error instanceof Error ? error.message : 'AI response failed.');
+          setMessages((prev) => markLastAssistantStreaming(prev, false));
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: 'system',
+              content: error instanceof Error ? error.message : 'AI response failed.',
+              timestamp: Date.now(),
+            },
+          ]);
+        }
       } finally {
+        const loadingElapsedMs = Date.now() - loadingStartedAt;
+        if (loadingElapsedMs < MIN_STOP_BUTTON_VISIBLE_MS) {
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, MIN_STOP_BUTTON_VISIBLE_MS - loadingElapsedMs),
+          );
+        }
+        chatAbortControllerRef.current = null;
+        stopRequestedRef.current = false;
+        finalizeRunningProgressSteps('응답 흐름 정리 완료');
         setLoading(false);
       }
     },
     [
       enqueueAssistantText,
+      assistantTaskMode,
+      draftPageContext,
       executionMode,
+      finalizeRunningProgressSteps,
       flushAssistantTextQueueNow,
+      handleCreateActionPlanFromChat,
       input,
       loading,
       markRunningProgressFailed,
+      onRunComplete,
+      scrollToBottom,
       conversationId,
       messages,
       pendingAttachments,
+      refreshAiopsActionCandidates,
+      refreshAiopsRuntimeStatus,
+      selectedTaskMode.label,
+      updateLightspeedStatus,
       upsertProgressStep,
       waitForAssistantTextQueue,
     ],
   );
 
+  const cancelAssistantResponse = React.useCallback(() => {
+    if (!loading || !chatAbortControllerRef.current) {
+      return;
+    }
+
+    stopRequestedRef.current = true;
+    chatAbortControllerRef.current.abort();
+    flushAssistantTextQueueNow();
+    setLoading(false);
+  }, [flushAssistantTextQueueNow, loading]);
+
+  const closeAssistant = React.useCallback(() => {
+    if (lockOpen) {
+      return;
+    }
+
+    startNewConversation();
+    setHistorySidebarOpen(false);
+    setHistoryDrawerBounds({});
+    setPanelResizeUnlocked(false);
+    setPanelSize({});
+    setPanelOffset({ x: 0, y: 0 });
+    setPanelDragActive(false);
+    setFullScreen(false);
+    setOpen(false);
+  }, [lockOpen, startNewConversation]);
+
+  const effectiveSessionActionRefs = React.useMemo(() => {
+    const activeHistoryRefs =
+      conversationHistory.find((conversation) => conversation.id === activeSessionId)?.actionRefs ??
+      [];
+
+    return activeHistoryRefs.reduce(
+      (refs, ref) => mergeConversationActionRefs(refs, ref),
+      sessionActionRefs,
+    );
+  }, [activeSessionId, conversationHistory, sessionActionRefs]);
+
+  const historySidebar = historySidebarOpen ? (
+    <AssistantHistoryPanel
+      activeSessionId={activeSessionId}
+      authSubject={authSubject}
+      authSubjectError={authSubjectError}
+      clusterSummary={clusterSummary}
+      conversationHistory={conversationHistory}
+      copy={copy}
+      deleteConversation={deleteConversation}
+      formatHistoryTime={formatHistoryTime}
+      getClusterHost={getClusterHost}
+      historyMenuAnchor={historyMenuAnchor}
+      historyMenuPanelRef={historyMenuPanelRef}
+      historyMenuRef={historyMenuRef}
+      historyPanelView={historyPanelView}
+      historySidebarStyle={historySidebarStyle}
+      productIcon={aiopsIcon}
+      loadConversation={loadConversation}
+	      loading={loading}
+	      onActionRefSelect={handleHistoryActionRefSelect}
+	      openHistoryMenuId={openHistoryMenuId}
+	      renameConversation={renameConversation}
+      renamingHistoryId={renamingHistoryId}
+      renamingHistoryTitle={renamingHistoryTitle}
+      setHistoryMenuAnchor={setHistoryMenuAnchor}
+      setHistoryPanelView={setHistoryPanelView}
+      setOpenHistoryMenuId={setOpenHistoryMenuId}
+	      setRenamingHistoryId={setRenamingHistoryId}
+	      setRenamingHistoryTitle={setRenamingHistoryTitle}
+	      startNewConversation={startNewConversation}
+	      toggleConversationPinned={toggleConversationPinned}
+	      uiLanguage={uiLanguage}
+      uploadedDocuments={uploadedDocuments}
+      uploadedDocumentsError={uploadedDocumentsError}
+      uploadedDocumentsLoading={uploadedDocumentsLoading}
+    />
+  ) : null;
+  const assistantVisible = open || embedded || lockOpen;
+
+  const assistantRootClassName = `komsco-ai${embedded ? ' komsco-ai--embedded' : ''}${
+    fullScreen ? ' komsco-ai--fullscreen-active' : ''
+  }`;
+  const assistantSurfacePortalActive = assistantVisible && !embedded;
+
   return (
-    <div className="komsco-ai">
-      {!open && (
-        <Button
-          aria-label="Open KOMSCO AI Assistant"
+    <div className={assistantRootClassName} data-ui-language={uiLanguage}>
+      {!open && !embedded && (
+        <button
+          aria-label="Open AIOps for OCP"
           className="komsco-ai__fab"
-          onClick={() => setOpen(true)}
+          onMouseDown={openAssistant}
+          onClick={openAssistant}
+          onPointerDown={openAssistant}
+          ref={fabButtonRef}
+          type="button"
         >
-          <span className="komsco-ai__fab-icon">
-            <RobotIcon />
-          </span>
-          <span className="komsco-ai__fab-status" />
-        </Button>
+          <img alt="" className="komsco-ai__fab-logo" src={aiopsIcon} />
+          <span
+            className={`komsco-ai__fab-status komsco-ai__fab-status--${assistantConnection.tone}`}
+          />
+        </button>
       )}
 
-      {open && (
-        <Card className={`komsco-ai__panel${fullScreen ? ' komsco-ai__panel--fullscreen' : ''}`}>
-          <div className="komsco-ai__header">
-            <div className="komsco-ai__brand">
-              <div className="komsco-ai__brand-mark">
-                <OpenshiftIcon />
-              </div>
-              <div className="komsco-ai__brand-copy">
-                <div className="komsco-ai__kicker">OCP Operations Copilot</div>
-                <strong className="komsco-ai__title">KOMSCO AI Assistant</strong>
-                <div className="komsco-ai__subtitle">
-                  <span className="komsco-ai__status-dot" />
-                  prod-cluster · 실시간 컨텍스트 연결됨
-                </div>
-              </div>
-            </div>
-            <div className="komsco-ai__header-actions">
-              <Button
-                aria-label={fullScreen ? 'Exit full screen' : 'Open full screen'}
-                className="komsco-ai__icon-button"
-                onClick={() => setFullScreen((value) => !value)}
-                variant="plain"
-              >
-                {fullScreen ? <CompressArrowsAltIcon /> : <ExpandArrowsAltIcon />}
-              </Button>
-              <Button
-                aria-label="Close KOMSCO AI Assistant"
-                className="komsco-ai__icon-button"
-                onClick={() => setOpen(false)}
-                variant="plain"
-              >
-                <TimesIcon />
-              </Button>
-            </div>
-          </div>
-
-          {renderContextStrip(
-            clusterSummary,
-            clusterSummaryLoading,
-            executionMode,
-            actionExecutionAvailable,
-            unrestrictedAvailable,
-            handleExecutionModeChange,
-          )}
-
-          <div className="komsco-ai__workspace">
-            <div className="komsco-ai__chat-column">
-              <CardBody className="komsco-ai__body" aria-live="polite">
-                <div className="komsco-ai__conversation-inner">
-                  {messages.length === 0 && (
-                    <div className="komsco-ai__empty">
-                      <div className="komsco-ai__empty-mark">
-                        <RobotIcon />
-                      </div>
-                      <div className="komsco-ai__empty-title">운영 확인 항목을 정리합니다</div>
-                      <div className="komsco-ai__empty-text">
-                        현재 콘솔 맥락과 OLS 조회 결과를 기준으로 안전한 점검 순서를 구성합니다.
-                      </div>
-                    </div>
-                  )}
-
-                  {messages.map((message, index) => {
-                    const hasProgress = (message.progressSteps?.length ?? 0) > 0;
-                    const hasContent = message.content.trim().length > 0;
-                    const activeMessage = loading && index === messages.length - 1;
-
-                    return (
-                      <div
-                        className={`komsco-ai__message komsco-ai__message--${message.role}`}
-                        key={`${message.role}-${index}`}
-                      >
-                        <div className="komsco-ai__message-avatar">
-                          <MessageIcon role={message.role} />
-                        </div>
-                        <div className="komsco-ai__message-stack">
-                          <div className="komsco-ai__message-head">
-                            <div className="komsco-ai__message-label">
-                              {getMessageLabel(message.role)}
-                            </div>
-                            {message.role === 'assistant' && hasContent && (
-                              <button
-                                aria-label="답변 복사"
-                                className="komsco-ai__message-copy"
-                                onClick={() => copyMessage(message, index)}
-                                title="답변 복사"
-                                type="button"
-                              >
-                                <ClipboardIcon />
-                                <span>{copiedMessageIndex === index ? '복사됨' : '복사'}</span>
-                              </button>
-                            )}
-                          </div>
-                          {hasProgress && message.progressSteps && (
-                            <ProgressTimeline
-                              active={activeMessage}
-                              steps={message.progressSteps}
-                            />
-                          )}
-                          {(hasContent || !hasProgress) && (
-                            <div className="komsco-ai__message-content">
-                              {renderFormattedContent(message, setPreviewAttachment)}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  {loading && (messages[messages.length - 1]?.progressSteps?.length ?? 0) === 0 && (
-                    <div className="komsco-ai__loading">
-                      <Spinner size="sm" />
-                      <span>응답 생성 중</span>
-                    </div>
-                  )}
-                  <div ref={bodyEndRef} />
-                </div>
-              </CardBody>
-
-              <div
-                className={`komsco-ai__composer-wrap${
-                  dragActive ? ' komsco-ai__composer-wrap--drag-active' : ''
-                }`}
-                onDragEnter={(event) => {
-                  event.preventDefault();
-                  setDragActive(true);
-                }}
-                onDragLeave={(event) => {
-                  if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-                    setDragActive(false);
-                  }
-                }}
-                onDragOver={(event) => event.preventDefault()}
-                onDrop={handleDrop}
-              >
-                <div className="komsco-ai__quick-prompts">
-                  {QUICK_PROMPTS.map((item) => (
-                    <Button
-                      className="komsco-ai__quick-prompt"
-                      isDisabled={loading}
-                      key={item.label}
-                      onClick={() => send(item.prompt)}
-                      variant="secondary"
-                    >
-                      <span className="komsco-ai__quick-prompt-icon">{item.icon}</span>
-                      <span className="komsco-ai__quick-prompt-label">{item.label}</span>
-                    </Button>
-                  ))}
-                </div>
-
-                <div className="komsco-ai__input">
-                  <input
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    aria-label="이미지 첨부"
-                    className="komsco-ai__file-input"
-                    disabled={loading}
-                    multiple
-                    onChange={handleFileInputChange}
-                    ref={fileInputRef}
-                    type="file"
-                  />
-                  <Button
-                    aria-label="이미지 첨부"
-                    className="komsco-ai__attach"
-                    isDisabled={loading || pendingAttachments.length >= MAX_IMAGE_ATTACHMENTS}
-                    onClick={() => fileInputRef.current?.click()}
-                    variant="plain"
-                  >
-                    <PaperclipIcon />
-                  </Button>
-                  <div className="komsco-ai__composer">
-                    {pendingAttachments.length > 0 && (
-                      <div className="komsco-ai__pending-attachments">
-                        {pendingAttachments.map((attachment) => (
-                          <div className="komsco-ai__pending-attachment" key={attachment.id}>
-                            <button
-                              aria-label={`${attachment.name} 크게 보기`}
-                              className="komsco-ai__pending-attachment-preview"
-                              onClick={() => setPreviewAttachment(attachment)}
-                              title={`${attachment.name} · ${formatFileSize(attachment.size)}`}
-                              type="button"
-                            >
-                              <img
-                                alt={attachment.name}
-                                className="komsco-ai__pending-attachment-image"
-                                src={getAttachmentPreviewUrl(attachment)}
-                              />
-                            </button>
-                            <Button
-                              aria-label={`${attachment.name} 첨부 제거`}
-                              className="komsco-ai__attachment-remove"
-                              isDisabled={loading}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                removeAttachment(attachment.id);
-                              }}
-                              variant="plain"
-                            >
-                              <TimesIcon />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                    {attachmentError && (
-                      <div className="komsco-ai__attachment-error">{attachmentError}</div>
-                    )}
-                    <TextArea
-                      aria-label="Question"
-                      autoResize
-                      className="komsco-ai__textarea"
-                      onChange={(_, value) => setInput(value)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter' && !event.shiftKey) {
-                          event.preventDefault();
-                          send();
-                        }
-                      }}
-                      onPaste={handlePaste}
-                      placeholder="현재 화면이나 클러스터 상태를 질문하세요"
-                      rows={1}
-                      style={{ maxHeight: 110, minHeight: 35, overflowY: 'auto' }}
-                      value={input}
-                    />
-                  </div>
-                  <Button
-                    aria-label="Send question"
-                    className="komsco-ai__send"
-                    isDisabled={(!input.trim() && pendingAttachments.length === 0) || loading}
-                    onClick={() => send()}
-                  >
-                    <PaperPlaneIcon />
-                  </Button>
-                </div>
-                <div className="komsco-ai__composer-foot">
-                  <span className="komsco-ai__read-only">
-                    {getComposerModeLabel(executionMode)}
-                  </span>
-                  <span>Enter 전송 · Shift+Enter 줄바꿈</span>
-                </div>
-              </div>
-            </div>
-            {renderInsightRail(
-              clusterSummary,
-              clusterSummaryLoading,
-              clusterSummaryError,
-              aiopsStatus,
-              aiopsStatusError,
-              executionMode,
-              aiopsActionBusyId,
-              aiopsActionError,
-              aiopsActionNotice,
-              handleAiopsAction,
-            )}
-          </div>
-        </Card>
-      )}
-      {previewAttachment && (
-        <div
-          aria-label={`${previewAttachment.name} 크게 보기`}
-          aria-modal="true"
-          className="komsco-ai__image-lightbox"
-          onClick={() => setPreviewAttachment(null)}
-          role="dialog"
+      {assistantVisible && (
+        <AssistantSurfacePortal
+          active={assistantSurfacePortalActive}
+          wrapperClassName={`${assistantRootClassName} komsco-ai--portal`}
         >
           <div
-            className="komsco-ai__image-lightbox-panel"
-            onClick={(event) => event.stopPropagation()}
+            aria-label="AIOps for OCP"
+            ref={surfaceRef}
+            className={`komsco-ai__surface${fullScreen ? ' komsco-ai__surface--fullscreen' : ''}${
+              historySidebarOpen ? ' komsco-ai__surface--history-open' : ''
+            }${panelResizeUnlocked ? ' komsco-ai__surface--resize-unlocked' : ''}${
+              !panelResizeUnlocked ? ' komsco-ai__surface--resize-locked' : ''
+            }${loading ? ' komsco-ai__surface--responding' : ''}${
+              panelDragActive ? ' komsco-ai__surface--dragging' : ''
+            }`}
+            style={surfaceStyle}
           >
-            <div className="komsco-ai__image-lightbox-head">
-              <div className="komsco-ai__image-lightbox-title">
-                <strong>{previewAttachment.name}</strong>
-                <span>
-                  {previewAttachment.mimeType} · {formatFileSize(previewAttachment.size)}
-                </span>
-              </div>
-              <Button
-                aria-label="이미지 크게 보기 닫기"
-                className="komsco-ai__image-lightbox-close"
-                onClick={() => setPreviewAttachment(null)}
-                variant="plain"
-              >
-                <TimesIcon />
-              </Button>
-            </div>
-            <div className="komsco-ai__image-lightbox-body">
-              <img
-                alt={previewAttachment.name}
-                className="komsco-ai__image-lightbox-image"
-                src={getAttachmentPreviewUrl(previewAttachment)}
+            {historySidebar}
+            <Card
+              className={`komsco-ai__panel${fullScreen ? ' komsco-ai__panel--fullscreen' : ''}`}
+            >
+              <AssistantHeader
+                actionExecutionAvailable={actionExecutionAvailable}
+                actionExecutionDisabledReason={actionExecutionDisabledReason}
+                clusterSummary={clusterSummary}
+                clusterSummaryError={clusterSummaryError}
+                clusterSummaryLoading={clusterSummaryLoading}
+                copy={copy}
+                executionMode={executionMode}
+                fullScreen={fullScreen}
+                lockOpen={lockOpen}
+                onClose={closeAssistant}
+                onExecutionModeChange={handleExecutionModeChange}
+                onMouseDown={startPanelDrag}
+                onToggleFullScreen={() => setFullScreen((value) => !value)}
+                onToggleLanguage={() => setUiLanguage((value) => (value === 'ko' ? 'en' : 'ko'))}
+                onToggleResizeLock={togglePanelResizeLock}
+                onToggleSidebar={() => setHistorySidebarOpen((value) => !value)}
+                panelResizeUnlocked={panelResizeUnlocked}
+                uiLanguage={uiLanguage}
               />
-            </div>
+
+              <div className="komsco-ai__workspace">
+                <div className="komsco-ai__chat-column">
+                  <CardBody
+                    className="komsco-ai__body"
+                    aria-live="polite"
+                    onScroll={handleConversationScroll}
+                    ref={bodyRef}
+                  >
+                    <div className="komsco-ai__conversation-inner">
+                      {messages.length === 0 && (
+                        <AssistantEmptyState
+                          iconSrc={aiopsIcon}
+                          text={emptyStateCopy.text}
+                          title={emptyStateCopy.title}
+                        />
+                      )}
+
+                      {messages.map((message, index) => {
+                        const hasProgress = (message.progressSteps?.length ?? 0) > 0;
+                        const hasContent = message.content.trim().length > 0;
+                        const activeMessage = loading && index === messages.length - 1;
+                        const isLatestAssistantMessage =
+                          message.role === 'assistant' &&
+                          index === findLastAssistantIndex(messages);
+                        const isAssistantMessageWithContent =
+                          message.role === 'assistant' && hasContent;
+                        const messageActionAnchor =
+                          message.role === 'assistant' ? actionAnchorForMessageIndex(index) : undefined;
+                        const storedActionCandidates = message.actionCandidates ?? [];
+                        const matched =
+                          isAssistantMessageWithContent
+                            ? storedActionCandidates.length > 0
+                              ? storedActionCandidates
+                              : isLatestAssistantMessage
+                                ? matchActionCandidatesForMessage(message.content, actionCandidates)
+                                : []
+                            : [];
+                        const matchedActionCandidates = dedupeActionCandidates(matched);
+                        const createPlanDisabledReason =
+                          executionModeAllowsActions(executionMode)
+                            ? ''
+                            : '읽기 전용: 후보만 표시';
+                        const answerActionRecords =
+                          isAssistantMessageWithContent
+                            ? latestAnswerActionRecords({
+                                actionRefs: effectiveSessionActionRefs,
+                                aiopsStatus,
+                                executionMode,
+                                messageAnchor: messageActionAnchor,
+                                messageContent: message.content,
+                              })
+                            : [];
+                        const exactAnswerActionRefs =
+                          isAssistantMessageWithContent && messageActionAnchor
+                            ? effectiveSessionActionRefs.filter(
+                                (ref) => ref.messageAnchor === messageActionAnchor,
+                              )
+                            : [];
+                        const answerActionRefs =
+                          exactAnswerActionRefs.length > 0
+                            ? sortConversationActionRefsForDisplay(exactAnswerActionRefs).slice(0, 3)
+                            : isLatestAssistantMessage && hasContent
+                              ? sortConversationActionRefsForDisplay(effectiveSessionActionRefs).slice(0, 3)
+                              : [];
+                        const pendingActionCandidates = pendingActionCandidatesForRefs(
+                          matchedActionCandidates,
+                          answerActionRefs,
+                        );
+                        const candidateActionRecords =
+                          isLatestAssistantMessage &&
+                          hasContent &&
+                          answerActionRecords.length === 0 &&
+                          answerActionRefs.length === 0
+                            ? actionRecordsForMatchedCandidates(
+                                aiopsStatus,
+                                executionMode,
+                                matchedActionCandidates,
+                              )
+                            : [];
+                        const resolvedAnswerActionRecords =
+                          answerActionRecords.length > 0 ? answerActionRecords : candidateActionRecords;
+                        const candidateActionRefsById =
+                          groupActionRefsByCandidateId(answerActionRefs);
+                        const candidateActionRecordsById = groupActionRecordsByCandidateId(
+                          resolvedAnswerActionRecords,
+                          answerActionRefs,
+                        );
+                        const visibleActionCandidates =
+                          Object.keys(candidateActionRefsById).length > 0
+                            ? matchedActionCandidates
+                            : pendingActionCandidates;
+                        const inlineActionRecordKeys = new Set(
+                          Object.values(candidateActionRecordsById)
+                            .flat()
+                            .map(actionRecordInlineKey),
+                        );
+                        const inlineActionActivityVisible = visibleActionCandidates.some(
+                          (candidate) =>
+                            (candidateActionRecordsById[candidate.id]?.length ?? 0) > 0 ||
+                            (candidateActionRefsById[candidate.id]?.length ?? 0) > 0,
+                        );
+                        const remainingAnswerActionRecords = resolvedAnswerActionRecords.filter(
+                          (record) => !inlineActionRecordKeys.has(actionRecordInlineKey(record)),
+                        );
+                        const remainingAnswerActionRefs = answerActionRefs.filter(
+                          (ref) => !ref.candidateId,
+                        );
+                        const showCreateActionPlanButtons =
+                          visibleActionCandidates.length > 0;
+                        const showActionPrepGroup =
+                          Boolean(message.toolPlan) && showCreateActionPlanButtons;
+                        const waitingForContent =
+                          activeMessage && message.role === 'assistant' && !hasContent;
+                        const assistantStillStreaming =
+                          message.role === 'assistant' && message.streaming === true;
+                        const canShowAssistantPostAnswer =
+                          message.role === 'assistant' && hasContent && !assistantStillStreaming;
+                        const messageTime = formatMessageTime(message.timestamp, uiLanguage);
+                        return (
+                          <div
+                            className={`komsco-ai__message komsco-ai__message--${message.role}`}
+                            data-action-anchor={
+                              messageActionAnchor
+                            }
+                            data-message-index={index}
+                            key={`${message.role}-${index}`}
+                          >
+                            <div className="komsco-ai__message-stack">
+                              <AssistantMessageHeader
+                                hasContent={hasContent}
+                                language={uiLanguage}
+                                message={message}
+                              />
+                              {(hasContent || (!hasProgress && !waitingForContent)) && (
+                                <div className="komsco-ai__message-content">
+                                  {renderFormattedContent(
+                                    message,
+                                    setPreviewAttachment,
+                                    uiLanguage,
+                                  )}
+                                </div>
+                              )}
+                              {canShowAssistantPostAnswer &&
+                                (
+                                  <AssistantEvidenceFooter
+                                    footer={message.evidenceFooter}
+                                    language={uiLanguage}
+                                    messageContent={message.content}
+                                  />
+                                )}
+                              {canShowAssistantPostAnswer &&
+                                showActionPrepGroup &&
+                                (
+                                  <div className="komsco-ai__action-prep" data-aiops-action-prep>
+                                    <AssistantToolPlanFooter
+                                      executionMode={executionMode}
+                                      language={uiLanguage}
+                                      toolPlan={message.toolPlan}
+                                    />
+                                    <AssistantCreateActionPlanButtons
+                                      actionFeedback={actionCandidateFeedback}
+                                      actionRecordsByCandidateId={candidateActionRecordsById}
+                                      actionRefsByCandidateId={candidateActionRefsById}
+                                      aiopsStatus={aiopsStatus}
+                                      busyActionId={aiopsActionBusyId}
+		                                    busyCandidateId={busyActionCandidateId}
+		                                    candidates={visibleActionCandidates}
+                                      createDisabledReason={createPlanDisabledReason}
+                                      executionMode={executionMode}
+		                                    language={uiLanguage}
+                                      onAction={handleAiopsAction}
+		                                    onCreatePlan={handleCreateActionPlanFromChat}
+                                      resolveAction={getAiopsRecordAction}
+		                                  />
+                                  </div>
+                                )}
+                              {canShowAssistantPostAnswer &&
+                                !showActionPrepGroup &&
+                                <AssistantToolPlanFooter
+                                  executionMode={executionMode}
+                                  language={uiLanguage}
+                                  toolPlan={message.toolPlan}
+                                />}
+                              {canShowAssistantPostAnswer &&
+                                !showActionPrepGroup &&
+                                showCreateActionPlanButtons &&
+                                (
+	                                  <AssistantCreateActionPlanButtons
+	                                      actionFeedback={actionCandidateFeedback}
+                                      actionRecordsByCandidateId={candidateActionRecordsById}
+                                      actionRefsByCandidateId={candidateActionRefsById}
+                                      aiopsStatus={aiopsStatus}
+                                      busyActionId={aiopsActionBusyId}
+		                                    busyCandidateId={busyActionCandidateId}
+		                                    candidates={visibleActionCandidates}
+                                      createDisabledReason={createPlanDisabledReason}
+                                      executionMode={executionMode}
+		                                    language={uiLanguage}
+                                      onAction={handleAiopsAction}
+		                                    onCreatePlan={handleCreateActionPlanFromChat}
+                                      resolveAction={getAiopsRecordAction}
+		                                  />
+                                )}
+                              {canShowAssistantPostAnswer &&
+                                (
+                                  <AssistantAnswerActions
+                                    aiopsActionError={aiopsActionError}
+                                    aiopsActionNotice={
+                                      inlineActionActivityVisible ? '' : aiopsActionNotice
+                                    }
+                                    aiopsStatus={aiopsStatus}
+                                    busyActionId={aiopsActionBusyId}
+                                    executionMode={executionMode}
+                                    fallbackRefs={remainingAnswerActionRefs}
+                                    language={uiLanguage}
+                                    onAction={handleAiopsAction}
+                                    records={remainingAnswerActionRecords}
+                                    resolveAction={getAiopsRecordAction}
+                                  />
+                                )}
+                              {hasProgress && message.progressSteps && (
+                                <ProgressTimeline
+                                  active={activeMessage}
+                                  language={uiLanguage}
+                                  steps={message.progressSteps}
+                                />
+                              )}
+                              {messageTime && (
+                                <div className="komsco-ai__message-time">{messageTime}</div>
+                              )}
+                              {hasContent &&
+                                (message.role === 'user' ||
+                                  (message.role === 'assistant' && !assistantStillStreaming)) && (
+                                  <MessageActionFooter
+                                    copied={copiedMessageIndex === index}
+                                    copiedLabel={copy.answerCopied}
+                                    copyLabel={copy.answerCopy}
+                                    feedback={message.feedback}
+                                    feedbackComment={message.feedbackComment}
+                                    language={uiLanguage}
+                                    onCopy={() => copyMessage(message, index)}
+                                    onEditForResend={
+                                      message.role === 'user'
+                                        ? () => editMessageForResend(message)
+                                        : undefined
+                                    }
+                                    onFeedback={
+                                      message.role === 'assistant'
+                                        ? (feedback) => toggleMessageFeedback(index, feedback)
+                                        : undefined
+                                    }
+                                    role={message.role}
+                                  />
+                                )}
+                              {hasContent &&
+                                message.role === 'assistant' &&
+                                !assistantStillStreaming &&
+                                message.feedback && (
+                                <MessageFeedbackComment
+                                  comment={message.feedbackComment}
+                                  feedback={message.feedback}
+                                  key={`${index}-${message.feedback}`}
+                                  language={uiLanguage}
+                                  onSubmit={(comment) => submitMessageFeedbackComment(index, comment)}
+                                />
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                      <div ref={bodyEndRef} />
+                    </div>
+                  </CardBody>
+
+                  <AssistantComposer
+                    assistantTaskMode={assistantTaskMode}
+                    attachmentError={attachmentError}
+                    autoProposeActions={autoProposeActions}
+                    cancelAssistantResponse={cancelAssistantResponse}
+                    copy={copy}
+                    dragActive={dragActive}
+                    executionMode={executionMode}
+                    fileInputRef={fileInputRef}
+                    input={input}
+                    loading={loading}
+                    onDragEnter={(event) => {
+                      event.preventDefault();
+                      setDragActive(true);
+                    }}
+                    onDragLeave={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                        setDragActive(false);
+                      }
+                    }}
+                    onDragOver={(event) => event.preventDefault()}
+                    onDrop={handleDrop}
+                    onFileInputChange={handleFileInputChange}
+                    onInputChange={setInput}
+                    onPaste={handlePaste}
+                    onPreviewAttachment={setPreviewAttachment}
+                    onRemoveAttachment={removeAttachment}
+                    onScrollToBottom={() => {
+                      setStickToBottom(true);
+                      setShowScrollToBottom(false);
+                      scrollToBottom('auto');
+                    }}
+                    onSend={send}
+                    pendingAttachments={pendingAttachments}
+                    quickPromptMenuOpen={quickPromptMenuOpen}
+                    quickPromptMenuRef={quickPromptMenuRef}
+                    setAssistantTaskMode={setAssistantTaskMode}
+                    setAutoProposeActions={setAutoProposeActions}
+                    setQuickPromptMenuOpen={setQuickPromptMenuOpen}
+                    setTaskModeMenuOpen={setTaskModeMenuOpen}
+                    showScrollToBottom={showScrollToBottom}
+                    taskModeMenuOpen={taskModeMenuOpen}
+                    taskModeMenuRef={taskModeMenuRef}
+                    uiLanguage={uiLanguage}
+                  />
+                </div>
+                <AssistantInsightRail
+                  aiopsActionBusyId={aiopsActionBusyId}
+                  aiopsActionError={aiopsActionError}
+                  aiopsActionNotice={aiopsActionNotice}
+                  aiopsStatus={aiopsStatus}
+                  aiopsStatusError={aiopsStatusError}
+                  conversationHistory={conversationHistory}
+                  error={clusterSummaryError}
+                  executionMode={executionMode}
+                  language={uiLanguage}
+                  loading={clusterSummaryLoading}
+                  messages={messages}
+                  onAiopsAction={handleAiopsAction}
+                  summary={clusterSummary}
+                />
+              </div>
+            </Card>
+            {panelResizeUnlocked && !fullScreen && (
+              <AssistantResizeHandles copy={copy} onResizeStart={startPanelResize} />
+            )}
           </div>
-        </div>
+        </AssistantSurfacePortal>
+      )}
+      {previewAttachment && (
+        <AssistantImageLightbox
+          attachment={previewAttachment}
+          language={uiLanguage}
+          onClose={() => setPreviewAttachment(null)}
+        />
       )}
     </div>
   );

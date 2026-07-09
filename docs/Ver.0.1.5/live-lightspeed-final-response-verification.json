@@ -1,0 +1,485 @@
+{
+  "apiVersion": "aiops.komsco/v1alpha1",
+  "kind": "LiveLightspeedFinalResponseVerification",
+  "generatedAt": "2026-07-01T15:45:34.444527Z",
+  "branch": "v0.2.2-aiops-answer-experience",
+  "headSha": "d4ce654cbc1eff8278f1e8a9dc0b874063ccc9de",
+  "gateway": "http://127.0.0.1:18080",
+  "preflight": {
+    "ocIdentityAvailable": true,
+    "ocIdentity": "admin",
+    "ocServer": "https://api.ocp.cywell.server:6443",
+    "ocTokenAvailable": true,
+    "ocTimeoutSeconds": 30,
+    "olsReadiness": {
+      "ok": true,
+      "url": "https://127.0.0.1:18443/readiness",
+      "attempts": 3,
+      "stableCount": 3,
+      "durationMs": 1066,
+      "last": {
+        "ok": true,
+        "statusCode": 200,
+        "ready": true,
+        "error": ""
+      },
+      "checks": [
+        {
+          "attempt": 1,
+          "ok": true,
+          "statusCode": 200,
+          "ready": true,
+          "error": ""
+        },
+        {
+          "attempt": 2,
+          "ok": true,
+          "statusCode": 200,
+          "ready": true,
+          "error": ""
+        },
+        {
+          "attempt": 3,
+          "ok": true,
+          "statusCode": 200,
+          "ready": true,
+          "error": ""
+        }
+      ]
+    }
+  },
+  "allSucceeded": false,
+  "cases": [
+    {
+      "caseId": "cluster-summary",
+      "ok": false,
+      "checks": {
+        "doneReceived": true,
+        "lightspeedStageSeen": true,
+        "completedStageSeen": true,
+        "olsTextReceived": true,
+        "toolPlanSeen": true,
+        "evidenceRefSeen": true,
+        "rcaContextPreAnswerSeen": true,
+        "rcaContextPostAnswerSeen": true,
+        "noGatewayFallbackText": true,
+        "noGatewayErrorEvent": true,
+        "noLightspeedErrorToolResult": true,
+        "requiredTextPresent": false,
+        "aiopsActionContractPresent": false,
+        "statusEndpointReachable": true,
+        "runtimeStreamProbeSucceeded": true,
+        "runtimeLastStatusSucceeded": true,
+        "runtimeFallbackInactive": true,
+        "runtimeLastErrorEmpty": true
+      },
+      "accessReviewStatus": {
+        "status": "success",
+        "recordsVisible": true,
+        "reason": ""
+      },
+      "lightspeedStatus": {
+        "status": "configured",
+        "baseService": "openshift-lightspeed/lightspeed-app-server:8443",
+        "streamProbe": "succeeded",
+        "lastStatus": "succeeded",
+        "lastContextDigest": "sha256:d225621ec23ca2fb1ca7d1a0fce32a8a1b5811690d8590287cb256ea81059065",
+        "lastStartedAt": "2026-07-01T15:43:01.734199+00:00",
+        "lastCompletedAt": "2026-07-01T15:43:59.139552+00:00",
+        "lastError": "",
+        "fallbackActive": false
+      },
+      "statusEndpoint": {
+        "ok": true,
+        "statusCode": 200,
+        "errorPreview": ""
+      },
+      "stream": {
+        "answerDigest": "2948560ab566baffc78d37a41e2d3309adfbebe3eab6687a8ef759b13bfcbf6b",
+        "answerLength": 2527,
+        "answerContractEvents": [],
+        "answerPreviews": [
+          "# 클러스터 상태 분석 보고서 (RCA)",
+          "현재 클러스터는 **etcd 데이터베이스의 파편화, 컨트롤 플레인 메모리 압박, 그리고 일부 Pod의 불안정성**이 복합적으로 나타나고 있습니다. 특히 단일 노드 구성으로 인해 컨트롤 플레인의 리소스 이슈가 클러스터 전체 안정성에 직접적인 영향을 줄 수 있는 상태입니다.",
+          "### 1. 원인 후보",
+          "* **etcd 데이터베이스 파편화:** `etcd` 데이터베이스 내의 높은 파편화 비율로 인해 성능 저하 및 안정성 위협 가능성.",
+          "* **컨트롤 플레인 리소스 부족:** 시스템 메모리가 예약된 범위를 초과하고 있으며, 컨트롤 플레인의 메모리 사용량이 높음."
+        ],
+        "doneReceived": true,
+        "durationMs": 62673,
+        "evidenceRefEvents": [
+          {
+            "status": "success",
+            "summary": "ev-22b9e9789c1b6e93 기록",
+            "evidenceId": "ev-22b9e9789c1b6e93"
+          },
+          {
+            "status": "success",
+            "summary": "ev-581b3cef753a9c03 기록",
+            "evidenceId": "ev-581b3cef753a9c03"
+          },
+          {
+            "status": "success",
+            "summary": "ev-da74e8fb20583a44 기록",
+            "evidenceId": "ev-da74e8fb20583a44"
+          },
+          {
+            "status": "success",
+            "summary": "ev-ed3c891ce77e249f 기록",
+            "evidenceId": "ev-ed3c891ce77e249f"
+          }
+        ],
+        "eventCounts": {
+          "run_status": 11,
+          "tool_call": 14,
+          "tool_result": 15,
+          "tool_plan": 1,
+          "rca_context": 3,
+          "text": 43
+        },
+        "fallbackEvents": [],
+        "gatewayErrors": [],
+        "lightspeedErrors": [],
+        "olsTextEvents": 42,
+        "rcaContextPhases": [
+          "plan_ready",
+          "pre_answer",
+          "post_answer"
+        ],
+        "requiredTextPresent": {
+          "RCA": true,
+          "근거": false
+        },
+        "runStatusStages": [
+          "started",
+          "lightspeed",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "completed"
+        ],
+        "statusEvents": [
+          {
+            "stage": "started",
+            "message": "Gateway 실행 루프 시작",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "lightspeed",
+            "message": "실제 OpenShift Lightspeed로 요청 전달",
+            "gatewayContextDigest": "sha256:d225621ec23ca2fb1ca7d1a0fce32a8a1b5811690d8590287cb256ea81059065"
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "completed",
+            "message": "Gateway 실행 루프 완료",
+            "gatewayContextDigest": null
+          }
+        ],
+        "toolPlanEvents": [
+          {
+            "runId": "live-lightspeed-final-cluster-summary-1782920576",
+            "taskType": "openshift_operational_question",
+            "toolCount": 2
+          }
+        ]
+      }
+    },
+    {
+      "caseId": "official-evidence-rca",
+      "ok": false,
+      "checks": {
+        "doneReceived": true,
+        "lightspeedStageSeen": true,
+        "completedStageSeen": true,
+        "olsTextReceived": true,
+        "toolPlanSeen": true,
+        "evidenceRefSeen": true,
+        "rcaContextPreAnswerSeen": true,
+        "rcaContextPostAnswerSeen": true,
+        "noGatewayFallbackText": true,
+        "noGatewayErrorEvent": true,
+        "noLightspeedErrorToolResult": true,
+        "requiredTextPresent": false,
+        "aiopsActionContractPresent": false,
+        "statusEndpointReachable": true,
+        "runtimeStreamProbeSucceeded": true,
+        "runtimeLastStatusSucceeded": true,
+        "runtimeFallbackInactive": true,
+        "runtimeLastErrorEmpty": true
+      },
+      "accessReviewStatus": {
+        "status": "success",
+        "recordsVisible": true,
+        "reason": ""
+      },
+      "lightspeedStatus": {
+        "status": "configured",
+        "baseService": "openshift-lightspeed/lightspeed-app-server:8443",
+        "streamProbe": "succeeded",
+        "lastStatus": "succeeded",
+        "lastContextDigest": "sha256:232c887bae4f0bfce54a51473ca118d0845747f196703eb78da169521016fcf3",
+        "lastStartedAt": "2026-07-01T15:44:05.243449+00:00",
+        "lastCompletedAt": "2026-07-01T15:45:34.392659+00:00",
+        "lastError": "",
+        "fallbackActive": false
+      },
+      "statusEndpoint": {
+        "ok": true,
+        "statusCode": 200,
+        "errorPreview": ""
+      },
+      "stream": {
+        "answerDigest": "71ec2d4412b163f47633d8755baf80aca6df1afa3dea2c61a4d2721b015ea101",
+        "answerLength": 1717,
+        "answerContractEvents": [],
+        "answerPreviews": [
+          "**OpenShift Lightspeed 최종 답변**",
+          "**[확인 불가]**",
+          "* **대상:** `default` 네임스페이스 Pod 재시작 원인",
+          "* **사유:** 현재 Gateway를 통해 수집된 증적(Top container restart counts) 내에 `default` 네임스페이스에 속한 Pod의 재시작 기록이 존재하지 않습니다. 요청하신 네임스페이스가 정확한지 확인이 필요합니다.",
+          "---\n\n**[분석 결과: 타 네임스페이스 주요 재시작 현상]**"
+        ],
+        "doneReceived": true,
+        "durationMs": 95150,
+        "evidenceRefEvents": [
+          {
+            "status": "success",
+            "summary": "ev-d8f0883b57d5902f 기록",
+            "evidenceId": "ev-d8f0883b57d5902f"
+          },
+          {
+            "status": "success",
+            "summary": "ev-03e3b844078324a1 기록",
+            "evidenceId": "ev-03e3b844078324a1"
+          },
+          {
+            "status": "success",
+            "summary": "ev-8ce9c9032bdf261e 기록",
+            "evidenceId": "ev-8ce9c9032bdf261e"
+          },
+          {
+            "status": "success",
+            "summary": "ev-7a9739817072269a 기록",
+            "evidenceId": "ev-7a9739817072269a"
+          },
+          {
+            "status": "success",
+            "summary": "ev-006c32c8e5fb785e 기록",
+            "evidenceId": "ev-006c32c8e5fb785e"
+          },
+          {
+            "status": "success",
+            "summary": "ev-638772557519ed6d 기록",
+            "evidenceId": "ev-638772557519ed6d"
+          },
+          {
+            "status": "success",
+            "summary": "ev-6d04e7266bfe912b 기록",
+            "evidenceId": "ev-6d04e7266bfe912b"
+          },
+          {
+            "status": "success",
+            "summary": "ev-581b3cef753a9c03 기록",
+            "evidenceId": "ev-581b3cef753a9c03"
+          },
+          {
+            "status": "success",
+            "summary": "ev-da74e8fb20583a44 기록",
+            "evidenceId": "ev-da74e8fb20583a44"
+          },
+          {
+            "status": "success",
+            "summary": "ev-d284854e5a3b57aa 기록",
+            "evidenceId": "ev-d284854e5a3b57aa"
+          }
+        ],
+        "eventCounts": {
+          "run_status": 18,
+          "tool_call": 22,
+          "tool_result": 27,
+          "tool_plan": 1,
+          "rca_context": 3,
+          "text": 24
+        },
+        "fallbackEvents": [],
+        "gatewayErrors": [],
+        "lightspeedErrors": [],
+        "olsTextEvents": 23,
+        "rcaContextPhases": [
+          "plan_ready",
+          "pre_answer",
+          "post_answer"
+        ],
+        "requiredTextPresent": {
+          "RCA": false,
+          "확인": true
+        },
+        "runStatusStages": [
+          "started",
+          "lightspeed",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "waiting",
+          "completed"
+        ],
+        "statusEvents": [
+          {
+            "stage": "started",
+            "message": "Gateway 실행 루프 시작",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "lightspeed",
+            "message": "실제 OpenShift Lightspeed로 요청 전달",
+            "gatewayContextDigest": "sha256:232c887bae4f0bfce54a51473ca118d0845747f196703eb78da169521016fcf3"
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "waiting",
+            "message": "OpenShift Lightspeed 응답 대기 중",
+            "gatewayContextDigest": null
+          },
+          {
+            "stage": "completed",
+            "message": "Gateway 실행 루프 완료",
+            "gatewayContextDigest": null
+          }
+        ],
+        "toolPlanEvents": [
+          {
+            "runId": "live-lightspeed-final-official-evidence-rca-1782920639",
+            "taskType": "pod_restart_rca",
+            "toolCount": 9
+          }
+        ]
+      }
+    }
+  ],
+  "note": "OpenShift token and full answer bodies are intentionally not persisted."
+}

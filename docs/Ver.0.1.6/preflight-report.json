@@ -1,0 +1,627 @@
+{
+  "apiVersion": "aiops.komsco/v1alpha1",
+  "kind": "KugnusDemoPreflightReport",
+  "generatedAt": "2026-06-29T10:18:26.869551Z",
+  "summary": {
+    "result": "fail",
+    "readyForOfficialDemo": false,
+    "blockerCount": 3,
+    "warningCount": 1,
+    "blockers": [
+      {
+        "id": "tool.yarn",
+        "title": "yarn command is available",
+        "nextAction": "Install yarn in Ubuntu/WSL or fix PATH."
+      },
+      {
+        "id": "rag.uploads",
+        "title": "Gateway lists uploaded RAG documents without raw content",
+        "nextAction": "Run task kugnus:rag:dev:up, then task kugnus:rag:file-upload:smoke."
+      },
+      {
+        "id": "rag.search",
+        "title": "Gateway retrieves RAG evidence for the demo query",
+        "nextAction": "Run task kugnus:rag:dev:up and task kugnus:rag:file-upload:smoke."
+      }
+    ],
+    "warnings": [
+      {
+        "id": "workspace.git",
+        "title": "Git branch and worktree are visible",
+        "nextAction": "Commit or review intentional local changes before publishing the demo baseline."
+      }
+    ]
+  },
+  "targets": {
+    "gatewayUrl": "http://127.0.0.1:18080",
+    "consoleUrl": "http://127.0.0.1:9000/dashboards",
+    "aiopsRouteUrl": "http://127.0.0.1:9000/aiops-kugnus",
+    "docsRouteUrl": "http://127.0.0.1:9000/aiops-kugnus/docs",
+    "pluginManifestUrl": "http://127.0.0.1:9001/plugin-manifest.json",
+    "expectedOpenShiftServer": "https://api.ocp.cywell.server:6443"
+  },
+  "checks": [
+    {
+      "id": "workspace.location",
+      "group": "workspace",
+      "title": "Repository is in native Ubuntu filesystem",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Open the workspace under /home/kugnus/... instead of /mnt/c/...",
+      "details": {
+        "repo": "/home/kugnus/cywell/ocp-aiops_kugnus",
+        "isWsl": true,
+        "kernelRelease": "6.6.87.2-microsoft-standard-WSL2"
+      }
+    },
+    {
+      "id": "workspace.git",
+      "group": "workspace",
+      "title": "Git branch and worktree are visible",
+      "status": "warn",
+      "required": false,
+      "durationMs": 17,
+      "nextAction": "Commit or review intentional local changes before publishing the demo baseline.",
+      "details": {
+        "branch": "feat/v.0.1.8",
+        "head": "06e09c7bd3ad",
+        "statusShort": "## feat/v.0.1.8\n M .env.example\n M .gitignore\n M README.md\n M Taskfile.yml\n M docs/Ver.0.1.0/deployment-runbook.md\n M docs/Ver.0.1.3/aiops-scenario-evaluation-report.json\n M docs/Ver.0.1.4/rag-upload-smoke-report.json\n M docs/Ver.0.1.5/ocp-connectivity-ladder-report.json\n M docs/Ver.0.1.5/strict-demo-audit-report.json\n M docs/Ver.0.1.6/README.md\n M docs/Ver.0.1.6/preflight-report.html\n M docs/Ver.0.1.6/preflight-report.json\n M docs/Ver.0.1.6/rag-chat-citation-smoke-report.json\n M docs/Ver.0.1.6/rag-file-upload-smoke-report.json\n M docs/Ver.0.1.6/runtime-smoke-report.json\n M docs/version-progress-book.html\n M evals/aiops-scenarios/06-crashloopbackoff.json\n M evals/aiops-scenarios/README.md\n M komsco-ai-console-plugin/console-extensions.json\n M komsco-ai-console-plugin/src/pages/AiopsPages.tsx\n M komsco-ai-console-plugin/src/pages/aiops-pages.css\n M komsco-ai-gateway/komsco_ai_gateway/aiops_contracts.py\n M komsco-ai-gateway/komsco_ai_gateway/answer_planning.py\n M komsco-ai-gateway/komsco_ai_gateway/main.py\n M komsco-ai-gateway/scripts/ingest-rag-documents.py\n M komsco-ai-gateway/tests/test_health.py\n M komsco-ai-gateway/tests/test_rag_ingestion_cli.py\n M scripts/dev-gateway-lightspeed.sh\n M scripts/evaluate-aiops-scenarios.py\n M scripts/kugnus-dev-doctor.sh\n M scripts/kugnus-olm.sh\n M scripts/kugnus-strict-demo-audit.py\n M scripts/olm-deploy.sh\n M scripts/olm-package.py\n M scripts/olm-release-images.sh\n M scripts/verify-crashloop-screen-cycle-readiness.py\n M scripts/verify-kugnus-ui.mjs\n?? .agents/\n?? .claude/\n?? AGENTS.md\n?? COMPANY_DEPLOY.md\n?? docs/Komsco_AIOps_agent_final.md\n?? docs/Ver.0.1.6/beginner-webbook-editor-brief.md\n?? docs/Ver.0.1.6/customer-customization-readiness-report.md\n?? docs/Ver.0.1.6/mock-customer-ops-pack/\n?? docs/Ver.0.1.6/rag-mock-customer-smoke-report.json\n?? docs/Ver.0.1.7/\n?? docs/Ver.0.1.8/\n?? evals/aiops-scenarios/11-past-pod-restart-rca.json\n?? evals/aiops-scenarios/12-linux-service-crash.json\n?? evals/aiops-scenarios/13-mockpay-payment",
+        "dirtyNonReportLines": [
+          " M .env.example",
+          " M .gitignore",
+          " M README.md",
+          " M Taskfile.yml",
+          " M docs/Ver.0.1.0/deployment-runbook.md",
+          " M docs/Ver.0.1.3/aiops-scenario-evaluation-report.json",
+          " M docs/Ver.0.1.4/rag-upload-smoke-report.json",
+          " M docs/Ver.0.1.5/ocp-connectivity-ladder-report.json",
+          " M docs/Ver.0.1.5/strict-demo-audit-report.json",
+          " M docs/Ver.0.1.6/README.md",
+          " M docs/Ver.0.1.6/rag-chat-citation-smoke-report.json",
+          " M docs/Ver.0.1.6/rag-file-upload-smoke-report.json",
+          " M docs/Ver.0.1.6/runtime-smoke-report.json",
+          " M docs/version-progress-book.html",
+          " M evals/aiops-scenarios/06-crashloopbackoff.json",
+          " M evals/aiops-scenarios/README.md",
+          " M komsco-ai-console-plugin/console-extensions.json",
+          " M komsco-ai-console-plugin/src/pages/AiopsPages.tsx",
+          " M komsco-ai-console-plugin/src/pages/aiops-pages.css",
+          " M komsco-ai-gateway/komsco_ai_gateway/aiops_contracts.py",
+          " M komsco-ai-gateway/komsco_ai_gateway/answer_planning.py",
+          " M komsco-ai-gateway/komsco_ai_gateway/main.py",
+          " M komsco-ai-gateway/scripts/ingest-rag-documents.py",
+          " M komsco-ai-gateway/tests/test_health.py",
+          " M komsco-ai-gateway/tests/test_rag_ingestion_cli.py",
+          " M scripts/dev-gateway-lightspeed.sh",
+          " M scripts/evaluate-aiops-scenarios.py",
+          " M scripts/kugnus-dev-doctor.sh",
+          " M scripts/kugnus-olm.sh",
+          " M scripts/kugnus-strict-demo-audit.py",
+          " M scripts/olm-deploy.sh",
+          " M scripts/olm-package.py",
+          " M scripts/olm-release-images.sh",
+          " M scripts/verify-crashloop-screen-cycle-readiness.py",
+          " M scripts/verify-kugnus-ui.mjs",
+          "?? .agents/",
+          "?? .claude/",
+          "?? AGENTS.md",
+          "?? COMPANY_DEPLOY.md",
+          "?? docs/Komsco_AIOps_agent_final.md",
+          "?? docs/Ver.0.1.6/beginner-webbook-editor-brief.md",
+          "?? docs/Ver.0.1.6/customer-customization-readiness-report.md",
+          "?? docs/Ver.0.1.6/mock-customer-ops-pack/",
+          "?? docs/Ver.0.1.6/rag-mock-customer-smoke-report.json",
+          "?? docs/Ver.0.1.7/",
+          "?? docs/Ver.0.1.8/",
+          "?? evals/aiops-scenarios/11-past-pod-restart-rca.json",
+          "?? evals/aiops-scenarios/12-linux-service-crash.json",
+          "?? evals/aiops-scenarios/13-mockpay-payment"
+        ]
+      }
+    },
+    {
+      "id": "workspace.env",
+      "group": "workspace",
+      "title": ".env exists, is LF-only, private, and ignored",
+      "status": "pass",
+      "required": true,
+      "durationMs": 4,
+      "nextAction": "Run chmod 600 .env, remove CRLF, and ensure .env stays git-ignored.",
+      "details": {
+        "exists": true,
+        "mode": "600",
+        "crlfCount": 0,
+        "gitIgnored": true,
+        "activeKeyCount": 21
+      }
+    },
+    {
+      "id": "tool.bash",
+      "group": "toolchain",
+      "title": "bash command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install bash in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/bin/bash"
+      }
+    },
+    {
+      "id": "tool.curl",
+      "group": "toolchain",
+      "title": "curl command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install curl in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/bin/curl"
+      }
+    },
+    {
+      "id": "tool.task",
+      "group": "toolchain",
+      "title": "task command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install task in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/bin/task"
+      }
+    },
+    {
+      "id": "tool.python3",
+      "group": "toolchain",
+      "title": "python3 command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install python3 in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/bin/python3"
+      }
+    },
+    {
+      "id": "tool.node",
+      "group": "toolchain",
+      "title": "node command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install node in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/bin/node"
+      }
+    },
+    {
+      "id": "tool.yarn",
+      "group": "toolchain",
+      "title": "yarn command is available",
+      "status": "fail",
+      "required": true,
+      "durationMs": 100,
+      "nextAction": "Install yarn in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": ""
+      }
+    },
+    {
+      "id": "tool.docker",
+      "group": "toolchain",
+      "title": "docker command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install docker in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/bin/docker"
+      }
+    },
+    {
+      "id": "tool.oc",
+      "group": "toolchain",
+      "title": "oc command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install oc in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/usr/local/bin/oc"
+      }
+    },
+    {
+      "id": "tool.google-chrome",
+      "group": "toolchain",
+      "title": "google-chrome command is available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 0,
+      "nextAction": "Install google-chrome in Ubuntu/WSL or fix PATH.",
+      "details": {
+        "path": "/home/kugnus/.local/bin/google-chrome"
+      }
+    },
+    {
+      "id": "tool.versions",
+      "group": "toolchain",
+      "title": "Core tool versions are callable from Ubuntu",
+      "status": "pass",
+      "required": true,
+      "durationMs": 2921,
+      "nextAction": "Fix nvm/corepack/task availability in the Ubuntu shell.",
+      "details": {
+        "node": "v18.19.1",
+        "yarn": "1.22.22",
+        "task": "3.51.1"
+      }
+    },
+    {
+      "id": "browser.chrome",
+      "group": "browser",
+      "title": "Ubuntu Chrome can run headless UI checks",
+      "status": "pass",
+      "required": true,
+      "durationMs": 6666,
+      "nextAction": "Check ~/.local/bin/google-chrome and the Chrome for Testing local library wrapper.",
+      "details": {
+        "path": "/home/kugnus/.local/bin/google-chrome",
+        "version": "Google Chrome for Testing 150.0.7871.24",
+        "headlessDomContainsOk": true,
+        "stderrPreview": "[95995:96015:0629/191808.028906:ERROR:dbus/bus.cc:405] Failed to connect to the bus: Failed to connect to socket /run/dbus/system_bus_socket: No such file or directory\n[95995:96015:0629/191808.111458:ERROR:dbus/bus.cc:405] Failed to connect"
+      }
+    },
+    {
+      "id": "docker.daemon",
+      "group": "docker",
+      "title": "Docker daemon is reachable",
+      "status": "pass",
+      "required": true,
+      "durationMs": 7195,
+      "nextAction": "Start Docker Desktop or the Docker daemon, then rerun preflight.",
+      "details": {
+        "serverVersion": "29.4.2",
+        "stderrPreview": ""
+      }
+    },
+    {
+      "id": "rag.container",
+      "group": "rag",
+      "title": "Local pgvector RAG container is running",
+      "status": "pass",
+      "required": true,
+      "durationMs": 146,
+      "nextAction": "Run task kugnus:rag:dev:up.",
+      "details": {
+        "container": "kugnus-rag-pgvector",
+        "running": true
+      }
+    },
+    {
+      "id": "rag.pg-isready",
+      "group": "rag",
+      "title": "Local pgvector database accepts connections",
+      "status": "pass",
+      "required": true,
+      "durationMs": 535,
+      "nextAction": "Run task kugnus:rag:dev:up and inspect the container logs.",
+      "details": {
+        "stdout": "/var/run/postgresql:5432 - accepting connections",
+        "stderrPreview": ""
+      }
+    },
+    {
+      "id": "openshift.identity",
+      "group": "openshift",
+      "title": "OpenShift identity and company API server are available",
+      "status": "pass",
+      "required": true,
+      "durationMs": 2115,
+      "nextAction": "Run oc login, then task kugnus:ocp:doctor if the API still does not answer.",
+      "details": {
+        "user": "admin",
+        "server": "https://api.ocp.cywell.server:6443",
+        "expectedServer": "https://api.ocp.cywell.server:6443",
+        "project": "gpu-test-kugnus",
+        "tokenAvailable": true,
+        "stderrPreview": ""
+      }
+    },
+    {
+      "id": "openshift.lightspeed-service",
+      "group": "openshift",
+      "title": "Can read openshift-lightspeed/lightspeed-app-server",
+      "status": "pass",
+      "required": true,
+      "durationMs": 712,
+      "nextAction": "Check VPN, oc login, RBAC, namespace, and service name.",
+      "details": {
+        "namespace": "openshift-lightspeed",
+        "service": "lightspeed-app-server",
+        "stdout": "lightspeed-app-server",
+        "stderrPreview": ""
+      }
+    },
+    {
+      "id": "openshift.action-executor-service",
+      "group": "openshift",
+      "title": "Can read komsco-ai-dev/komsco-ai-action-executor",
+      "status": "pass",
+      "required": true,
+      "durationMs": 748,
+      "nextAction": "Check VPN, oc login, RBAC, namespace, and service name.",
+      "details": {
+        "namespace": "komsco-ai-dev",
+        "service": "komsco-ai-action-executor",
+        "stdout": "komsco-ai-action-executor",
+        "stderrPreview": ""
+      }
+    },
+    {
+      "id": "openshift.lightspeed-port-forward",
+      "group": "openshift",
+      "title": "Lightspeed local port-forward answers HTTPS",
+      "status": "pass",
+      "required": true,
+      "durationMs": 119,
+      "nextAction": "Run task kugnus:demo:resume to restore local port-forwarding.",
+      "details": {
+        "host": "127.0.0.1",
+        "port": 18443,
+        "probeUrl": "https://127.0.0.1:18443/",
+        "statusCode": 404,
+        "error": ""
+      }
+    },
+    {
+      "id": "openshift.action-executor-port-forward",
+      "group": "openshift",
+      "title": "Action Executor local port-forward healthz responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 134,
+      "nextAction": "Run task kugnus:demo:resume to restore local port-forwarding.",
+      "details": {
+        "host": "127.0.0.1",
+        "port": 18083,
+        "probeUrl": "http://127.0.0.1:18083/healthz",
+        "statusCode": 200,
+        "payload": {
+          "status": "ok"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "gateway.healthz",
+      "group": "gateway",
+      "title": "Gateway healthz responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 2,
+      "nextAction": "Run task kugnus:demo:resume or inspect .tmp-kugnus-demo/gateway.log.",
+      "details": {
+        "url": "http://127.0.0.1:18080/healthz",
+        "statusCode": 200,
+        "summary": {
+          "kind": "unknown"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "gateway.auth-subject",
+      "group": "gateway",
+      "title": "Gateway auth subject responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 704,
+      "nextAction": "Run task kugnus:demo:resume; if it repeats, inspect Gateway logs and oc login.",
+      "details": {
+        "url": "http://127.0.0.1:18080/v1/auth/subject",
+        "statusCode": 200,
+        "summary": {
+          "kind": null,
+          "username": "admin",
+          "authenticatedByCluster": "api-server",
+          "groupsDigest": "sha256:62b9b2ec963022f3da95495e9db0eb0f31fed10cb9183cf455639050dc44c53a"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "gateway.aiops-status",
+      "group": "gateway",
+      "title": "Gateway AIOps status responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 482,
+      "nextAction": "Run task kugnus:demo:resume; if it repeats, inspect Gateway logs and oc login.",
+      "details": {
+        "url": "http://127.0.0.1:18080/v1/aiops/status",
+        "statusCode": 200,
+        "summary": {
+          "kind": "AIOpsRuntimeStatus",
+          "mode": "controlled_execution",
+          "mutationsEnabled": true,
+          "actionExecutorConfigured": true,
+          "ragStatus": "configured",
+          "lightspeedStatus": "configured"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "gateway.cluster-summary",
+      "group": "gateway",
+      "title": "Gateway cluster summary responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 125,
+      "nextAction": "Run task kugnus:demo:resume; if it repeats, inspect Gateway logs and oc login.",
+      "details": {
+        "url": "http://127.0.0.1:18080/v1/cluster/summary",
+        "statusCode": 200,
+        "summary": {
+          "kind": null,
+          "healthScore": 92,
+          "apiUrl": "https://api.ocp.cywell.server:6443",
+          "readyNodes": 1,
+          "totalNodes": 1,
+          "availableOperators": 34,
+          "totalOperators": 34,
+          "degradedOperators": 0
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "gateway.aiops-overview",
+      "group": "gateway",
+      "title": "Gateway AIOps overview responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 685,
+      "nextAction": "Run task kugnus:demo:resume; if it repeats, inspect Gateway logs and oc login.",
+      "details": {
+        "url": "http://127.0.0.1:18080/v1/aiops/overview",
+        "statusCode": 200,
+        "summary": {
+          "kind": "AIOpsOverview"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "rag.uploads",
+      "group": "rag",
+      "title": "Gateway lists uploaded RAG documents without raw content",
+      "status": "fail",
+      "required": true,
+      "durationMs": 46,
+      "nextAction": "Run task kugnus:rag:dev:up, then task kugnus:rag:file-upload:smoke.",
+      "details": {
+        "url": "http://127.0.0.1:18080/v1/rag/uploads",
+        "statusCode": 200,
+        "summary": {
+          "kind": "RagUploadedDocumentList",
+          "status": "empty",
+          "reason": "Uploaded RAG documents retrieved from pgvector.",
+          "documentCount": 0,
+          "backendStatus": "configured",
+          "rawContentReturned": false
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "rag.search",
+      "group": "rag",
+      "title": "Gateway retrieves RAG evidence for the demo query",
+      "status": "fail",
+      "required": true,
+      "durationMs": 202,
+      "nextAction": "Run task kugnus:rag:dev:up and task kugnus:rag:file-upload:smoke.",
+      "details": {
+        "url": "http://127.0.0.1:18080/v1/rag/search",
+        "statusCode": 200,
+        "summary": {
+          "kind": "RagSearchResult",
+          "status": "empty",
+          "reason": "pgvector backend is configured but no runbook matched the query and filters.",
+          "resultCount": 0,
+          "backendStatus": "configured",
+          "mockResultsAreProductionEvidence": false
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "console.dashboard",
+      "group": "console",
+      "title": "Local console dashboard route responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 5,
+      "nextAction": "Run task kugnus:dev:fe or task kugnus:demo:resume.",
+      "details": {
+        "url": "http://127.0.0.1:9000/dashboards",
+        "statusCode": 200,
+        "summary": {
+          "kind": "unknown"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "console.aiops-route",
+      "group": "console",
+      "title": "Cywell AI route responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 4,
+      "nextAction": "Run task kugnus:dev:fe and verify the local console bridge.",
+      "details": {
+        "url": "http://127.0.0.1:9000/aiops-kugnus",
+        "statusCode": 200,
+        "summary": {
+          "kind": "unknown"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "console.docs-route",
+      "group": "console",
+      "title": "Cywell AI Docs/RAG route responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 3,
+      "nextAction": "Run task kugnus:dev:fe and verify the Docs route registration.",
+      "details": {
+        "url": "http://127.0.0.1:9000/aiops-kugnus/docs",
+        "statusCode": 200,
+        "summary": {
+          "kind": "unknown"
+        },
+        "error": ""
+      }
+    },
+    {
+      "id": "console.plugin-manifest",
+      "group": "console",
+      "title": "Plugin manifest responds",
+      "status": "pass",
+      "required": true,
+      "durationMs": 85,
+      "nextAction": "Run task kugnus:dev:fe or inspect the webpack dev server on 9001.",
+      "details": {
+        "url": "http://127.0.0.1:9001/plugin-manifest.json",
+        "statusCode": 200,
+        "summary": {
+          "kind": "unknown"
+        },
+        "error": ""
+      }
+    }
+  ],
+  "officialDemo": {
+    "scenario": "docs/Ver.0.1.6/official-demo-scenario.md",
+    "contract": "docs/Ver.0.1.6/preflight-contract.md",
+    "question": "최근 OpenShift 경고와 우선 확인할 항목을 실제 근거와 추가 확인 필요 항목으로 구분해서 정리해줘.",
+    "route": "http://localhost:9000/aiops-kugnus",
+    "supplementalEvidenceCommands": [
+      "task kugnus:runtime:smoke",
+      "task kugnus:rag:file-upload:smoke",
+      "task kugnus:rag:chat:smoke",
+      "task kugnus:ui:verify"
+    ],
+    "safetyBoundary": [
+      "No OCP install/deploy/apply/delete/patch/scale/exec in preflight.",
+      "Gateway fallback must not be claimed as fallback-free Lightspeed success.",
+      "RAG raw content stays hidden; report only stores metadata and summaries."
+    ]
+  }
+}

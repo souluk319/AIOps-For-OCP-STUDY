@@ -6,8 +6,13 @@ CONSOLE_IMAGE=${CONSOLE_IMAGE:="quay.io/openshift/origin-console:latest"}
 CONSOLE_PORT=${CONSOLE_PORT:=9000}
 CONSOLE_IMAGE_PLATFORM=${CONSOLE_IMAGE_PLATFORM:="linux/amd64"}
 
+is_wsl() {
+    grep -qiE 'microsoft|wsl' /proc/version 2>/dev/null
+}
+
 # Plugin metadata is declared in package.json
-PLUGIN_NAME=${npm_package_consolePlugin_name:-komsco-ai-console-plugin}
+PLUGIN_NAME=${npm_package_consolePlugin_name:-cywell-aiops-console-plugin}
+PLUGIN_DEV_SERVER_PATH=${PLUGIN_DEV_SERVER_PATH:-}
 
 echo "Starting local OpenShift console..."
 
@@ -23,14 +28,21 @@ BRIDGE_K8S_MODE_OFF_CLUSTER_SKIP_VERIFY_TLS=true
 BRIDGE_K8S_MODE_OFF_CLUSTER_ENDPOINT=$(oc whoami --show-server)
 # The monitoring operator is not always installed (e.g. for local OpenShift). Tolerate missing config maps.
 set +e
+BRIDGE_PROMETHEUS_PUBLIC_URL=$(oc -n openshift-config-managed get configmap monitoring-shared-config -o jsonpath='{.data.prometheusPublicURL}' 2>/dev/null)
+BRIDGE_THANOS_PUBLIC_URL=$(oc -n openshift-config-managed get configmap monitoring-shared-config -o jsonpath='{.data.thanosPublicURL}' 2>/dev/null)
+BRIDGE_ALERMANAGER_PUBLIC_URL=$(oc -n openshift-config-managed get configmap monitoring-shared-config -o jsonpath='{.data.alertmanagerPublicURL}' 2>/dev/null)
 BRIDGE_K8S_MODE_OFF_CLUSTER_THANOS=$(oc -n openshift-config-managed get configmap monitoring-shared-config -o jsonpath='{.data.thanosPublicURL}' 2>/dev/null)
 BRIDGE_K8S_MODE_OFF_CLUSTER_ALERTMANAGER=$(oc -n openshift-config-managed get configmap monitoring-shared-config -o jsonpath='{.data.alertmanagerPublicURL}' 2>/dev/null)
 set -e
-BRIDGE_K8S_AUTH_BEARER_TOKEN=$(oc whoami --show-token 2>/dev/null)
+BRIDGE_K8S_AUTH_BEARER_TOKEN=$(oc whoami -t 2>/dev/null || true)
+if [ -z "$BRIDGE_K8S_AUTH_BEARER_TOKEN" ]; then
+    echo "OpenShift token is empty. Run oc login first; the local console reads the current token with: oc whoami -t" >&2
+    exit 1
+fi
 BRIDGE_USER_SETTINGS_LOCATION="localstorage"
 BRIDGE_I18N_NAMESPACES="plugin__${PLUGIN_NAME}"
 if [ -z "${BRIDGE_PLUGIN_PROXY:-}" ]; then
-    BRIDGE_PLUGIN_PROXY='{"services":[{"consoleAPIPath":"/api/proxy/plugin/komsco-ai-console-plugin/ai-gateway/","endpoint":"http://localhost:8080","authorize":true}]}'
+    BRIDGE_PLUGIN_PROXY="{\"services\":[{\"consoleAPIPath\":\"/api/proxy/plugin/${PLUGIN_NAME}/ai-gateway/\",\"endpoint\":\"http://localhost:18080\",\"authorize\":true}]}"
 fi
 export \
     BRIDGE_USER_AUTH \
@@ -38,6 +50,9 @@ export \
     BRIDGE_K8S_AUTH \
     BRIDGE_K8S_MODE_OFF_CLUSTER_SKIP_VERIFY_TLS \
     BRIDGE_K8S_MODE_OFF_CLUSTER_ENDPOINT \
+    BRIDGE_PROMETHEUS_PUBLIC_URL \
+    BRIDGE_THANOS_PUBLIC_URL \
+    BRIDGE_ALERMANAGER_PUBLIC_URL \
     BRIDGE_K8S_MODE_OFF_CLUSTER_THANOS \
     BRIDGE_K8S_MODE_OFF_CLUSTER_ALERTMANAGER \
     BRIDGE_K8S_AUTH_BEARER_TOKEN \
@@ -61,20 +76,20 @@ echo "Console Platform: $CONSOLE_IMAGE_PLATFORM"
 
 # Prefer podman if installed. Otherwise, fall back to docker.
 if [ -x "$(command -v podman)" ]; then
-    if [ "$(uname -s)" = "Linux" ]; then
+    if [ "$(uname -s)" = "Linux" ] && ! is_wsl; then
         # Use host networking on Linux since host.containers.internal is unreachable in some environments.
-        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://localhost:9001"
+        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://localhost:9001${PLUGIN_DEV_SERVER_PATH}"
         podman run --pull always --platform $CONSOLE_IMAGE_PLATFORM --rm --network=host --env-file <(env | grep '^BRIDGE_') $CONSOLE_IMAGE
     else
-        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://host.containers.internal:9001"
+        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://host.containers.internal:9001${PLUGIN_DEV_SERVER_PATH}"
         podman run --pull always --platform $CONSOLE_IMAGE_PLATFORM --rm -p "$CONSOLE_PORT":9000 --env-file <(env | grep '^BRIDGE_') $CONSOLE_IMAGE
     fi
 else
-    if [ "$(uname -s)" = "Linux" ]; then
-        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://localhost:9001"
+    if [ "$(uname -s)" = "Linux" ] && ! is_wsl; then
+        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://localhost:9001${PLUGIN_DEV_SERVER_PATH}"
         docker run --pull always --platform $CONSOLE_IMAGE_PLATFORM --rm --network=host --env-file <(env | grep '^BRIDGE_') $CONSOLE_IMAGE
     else
-        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://host.docker.internal:9001"
+        export BRIDGE_PLUGINS="${PLUGIN_NAME}=http://host.docker.internal:9001${PLUGIN_DEV_SERVER_PATH}"
         docker run --pull always --platform $CONSOLE_IMAGE_PLATFORM --rm -p "$CONSOLE_PORT":9000 --env-file <(env | grep '^BRIDGE_') $CONSOLE_IMAGE
     fi
 fi

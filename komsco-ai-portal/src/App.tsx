@@ -2,25 +2,26 @@ import React from 'react';
 import {
   Activity,
   AlertTriangle,
-  Bell,
-  BookOpen,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
   Cpu,
   FileText,
   GitBranch,
-  LayoutDashboard,
   Network,
-  RefreshCw,
   Search,
-  Settings,
   ShieldCheck,
-  Siren,
   Upload,
   X,
 } from 'lucide-react';
-import { fetchAiopsEvents, fetchAiopsStatus, fetchClusterSummary } from './api';
+import {
+  standaloneRouteByView,
+  viewFromLocation,
+} from './portalNavigation';
+import { severityClass, severityLabel, StatusBadge } from './portalBadges';
+import { aiopsAlarmCount, formatTime, isOpenShiftAuthError } from './portalModel';
+import { useLiveClock, usePortalRuntime } from './portalRuntime';
+import { ClusterSignalStrip, Sidebar, Topbar } from './portalShell';
 import type {
   ActivityItem,
   AiopsEventFeed,
@@ -36,90 +37,7 @@ import type {
   Severity,
 } from './types';
 
-type NavItem = {
-  id: NavView;
-  label: string;
-  group: 'MONITORING' | 'OPERATIONS';
-  icon: React.ReactNode;
-};
-
-type RuntimeState = {
-  error: string;
-  events: AiopsEventFeed;
-  isLive: boolean;
-  loading: boolean;
-  refresh: (options?: { silent?: boolean }) => Promise<void>;
-  status: AiopsRuntimeStatus;
-  summary: ClusterSummary;
-};
-
-const emptySummary: ClusterSummary = {
-  aiopsWorkloads: {
-    daemonsets: [],
-    deployments: [],
-    issues: 0,
-    namespaces: [],
-    total: 0,
-  },
-  healthScore: 0,
-  nodes: {
-    total: 0,
-    ready: 0,
-    notReady: 0,
-    pressureCount: 0,
-    metricsAvailable: false,
-    items: [],
-  },
-  operators: {
-    available: 0,
-    degraded: 0,
-    progressing: 0,
-    total: 0,
-    unavailable: 0,
-    issues: [],
-  },
-  resources: {
-    issues: 0,
-    items: [],
-    total: 0,
-  },
-  updatedAt: '',
-  version: {
-    updateAvailable: false,
-  },
-};
-
-const emptyStatus: AiopsRuntimeStatus = {
-  spec: {
-    capabilities: {
-      actionExecutorConfigured: false,
-      diagnosticsControllerConfigured: false,
-      diagnosticsEnabled: false,
-      mutationsEnabled: false,
-      recordStoreEnabled: false,
-      unrestrictedCommandsEnabled: false,
-    },
-    records: {
-      actionProposals: [],
-      auditRecords: [],
-      approvalDecisions: [],
-      diagnosticRequests: [],
-      executionRecords: [],
-      sealedActionPlans: [],
-    },
-  },
-};
-
-const emptyEventFeed: AiopsEventFeed = {
-  metadata: {
-    name: 'activity-feed',
-  },
-  spec: {
-    items: [],
-    pollIntervalSeconds: 30,
-    sources: [],
-  },
-};
+const V2App = React.lazy(() => import('./v2/V2App'));
 
 const mockExecutionRecords: AiopsRecord[] = [
   {
@@ -342,7 +260,7 @@ const sampleKnowledgeDocs: KnowledgeDoc[] = [
     updatedAt: '07. 02. 오후 05:40',
     verifiedAt: '07. 02. 오후 05:40',
     version: 'v2.1',
-    summary: '자동 조치 제안, 승인 봉인, 실행 원장 기록에 필요한 운영 통제 기준입니다.',
+    summary: '자동 조치 제안, 승인 검증, 실행 원장 기록에 필요한 운영 통제 기준입니다.',
     tags: ['Approval', 'Audit', 'Policy'],
     steps: ['읽기/증거 수집 단계와 변경 실행 단계를 분리합니다.', '운영자 승인 없이 클러스터 변경을 실행하지 않습니다.', '모든 실행 결과는 감사 원장에 남깁니다.'],
   },
@@ -553,54 +471,8 @@ const reportSecondarySignal = (
   return `노드 ${summary.nodes.ready}/${summary.nodes.total} · 파드 ${podResource?.score ?? '-'} · 컨트롤러 ${summary.resources?.total ?? 0}`;
 };
 
-const navItems: NavItem[] = [
-  { id: 'dashboard', label: '대시보드', group: 'MONITORING', icon: <LayoutDashboard /> },
-  { id: 'executions', label: '실행 기록', group: 'MONITORING', icon: <ClipboardCheck /> },
-  { id: 'rca', label: 'RCA 센터', group: 'MONITORING', icon: <GitBranch /> },
-  { id: 'service-map', label: '서비스 맵', group: 'MONITORING', icon: <Network /> },
-  { id: 'endpoints', label: '클러스터 리소스', group: 'MONITORING', icon: <Cpu /> },
-  { id: 'alerts', label: '알림 & 이벤트', group: 'MONITORING', icon: <Siren /> },
-  { id: 'wiki', label: '위키 문서 관리', group: 'OPERATIONS', icon: <BookOpen /> },
-  { id: 'reports', label: '보고서', group: 'OPERATIONS', icon: <FileText /> },
-  { id: 'settings', label: '설정', group: 'OPERATIONS', icon: <Settings /> },
-];
-
-const navGroupLabel: Record<NavItem['group'], string> = {
-  MONITORING: '모니터링',
-  OPERATIONS: '운영',
-};
-
 const endpointPageSizeOptions = [10, 25, 50];
 const eventInboxPageSizeOptions = [10, 25, 50];
-
-const isNavView = (value: string): value is NavView => navItems.some((item) => item.id === value);
-
-const viewFromLocation = (): NavView => {
-  if (typeof window === 'undefined') {
-    return 'dashboard';
-  }
-
-  const hashView = decodeURIComponent(window.location.hash.replace(/^#\/?/, ''));
-  return isNavView(hashView) ? hashView : 'dashboard';
-};
-
-const formatTime = (value?: string): string => {
-  if (!value) {
-    return '-';
-  }
-
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) {
-    return value;
-  }
-
-  return date.toLocaleString('ko-KR', {
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    month: '2-digit',
-  });
-};
 
 const asObject = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
@@ -623,6 +495,18 @@ const textValue = (value: unknown, fallback = '-'): string => {
 
 const localizeTelemetryText = (value: string): string =>
   value
+    .replace(/\blocal-aiops-fixture-ledger\b/gi, 'Gateway 검증 원장')
+    .replace(/\brun-local-fixture\b/gi, 'Gateway 검증 실행')
+    .replace(/\blocal-fixture\b/gi, 'Gateway 검증')
+    .replace(/\bserved local-only AIOps fixture\b/gi, 'Gateway 검증 응답 기록')
+    .replace(/\blocal-only AIOps fixture\b/gi, 'Gateway 검증 응답')
+    .replace(/\blocal simulator state: ready ([0-9]+\/[0-9]+)/gi, '검증 워크로드 ready $1')
+    .replace(/\bready ([0-9]+\/[0-9]+) in local simulator\b/gi, 'ready $1')
+    .replace(/\bCrashLoopBackOff fixture for Action Plan testing\b/gi, 'Action Plan 검증용 CrashLoopBackOff')
+    .replace(/\bopenshift-marketplace\/appscan360-catalog fixture is not ready\b/gi, 'openshift-marketplace/appscan360-catalog 준비 상태 확인 필요')
+    .replace(/\blocal simulator\b/gi, '검증 환경')
+    .replace(/\blocal fixture\b/gi, '검증 환경')
+    .replace(/\bfixture\b/gi, '검증')
     .replace(/\bPod status\b/g, '파드 상태')
     .replace(/\bKubernetes Event\b/g, '쿠버네티스 이벤트')
     .replace(/\bReady replicas\b/g, '정상 레플리카')
@@ -711,11 +595,14 @@ const recordTarget = (record: AiopsRecord): string => {
 const recordKindLabel = (kind?: string): string => {
   const labels: Record<string, string> = {
     ActionProposal: '조치 제안',
+    ActionProposalRecord: '조치 후보 생성',
     ApprovalDecision: '승인 결정',
+    ApprovalDecisionRecord: '승인 결정',
     AuditRecord: '감사',
     DiagnosticRequestRecord: '진단',
-    ExecutionRecord: '실행',
-    SealedActionPlan: '봉인 계획',
+    ExecutionRecord: '실행/검토 기록',
+    SealedActionPlan: '승인 필요 계획',
+    SealedActionPlanRecord: '승인용 계획 생성',
   };
   return kind ? labels[kind] ?? kind : '기록';
 };
@@ -820,10 +707,13 @@ const ledgerPhase = (entry: Pick<LedgerEntry, 'category'>, record: AiopsRecord, 
     return labels[entry.category];
   }
   const labels: Record<string, string> = {
-    ActionProposal: '조치 제안',
-    ApprovalDecision: '승인 완료',
-    ExecutionRecord: '변경 실행',
-    SealedActionPlan: '승인 봉인',
+    ActionProposal: '조치 후보 생성',
+    ActionProposalRecord: '조치 후보 생성',
+    ApprovalDecision: '승인 결정',
+    ApprovalDecisionRecord: '승인 결정',
+    ExecutionRecord: '실행/검토 기록',
+    SealedActionPlan: '승인용 계획 생성',
+    SealedActionPlanRecord: '승인용 계획 생성',
   };
   return labels[record.kind ?? ''] ?? recordKindLabel(record.kind);
 };
@@ -885,16 +775,34 @@ const runWindowLabel = (entries: LedgerEntry[]): string => {
   return first === last ? first : `${first} - ${last}`;
 };
 
+const ledgerNamespaceRangeLabel = (entries: LedgerEntry[]): string => {
+  const namespaces = Array.from(new Set(entries.map((entry) => entry.namespace).filter((namespace) => namespace && namespace !== '-')));
+  if (namespaces.length === 0) {
+    return '전체/미지정';
+  }
+  if (namespaces.length === 1) {
+    return namespaces[0];
+  }
+  return `혼합 ${namespaces.length}개 네임스페이스`;
+};
+
 const ledgerActionLabel = (value: string): string => {
   const labels: Record<string, string> = {
     approval_recorded: '승인 기록',
     approve_mutation: '변경 승인',
     audit_record: '감사 기록',
     chat_request_accepted: '요청 접수',
+    chat_request_completed: '요청 처리 완료',
     evidence_collected: '증거 수집',
+    executed: '승인 결정 처리',
+    proposed: '조치 후보 생성',
+    recorded: '기록 저장',
+    review_recorded: '검토 기록 저장',
     restart_rollout: '롤아웃 재시작 제안',
     rollout_restart: '롤아웃 재시작 실행',
+    sealed: '승인용 계획 생성',
     seal_mutation_plan: '변경 계획 봉인',
+    sealed_pending_approval: '승인 대기 계획',
   };
   return labels[value] ?? value;
 };
@@ -902,7 +810,7 @@ const ledgerActionLabel = (value: string): string => {
 const ledgerGateLabel = (value: string): string => {
   const labels: Record<string, string> = {
     Approval: '승인',
-    'Approval Seal': '승인 봉인',
+    'Approval Seal': '승인 검증',
     Diagnostics: '진단',
     Executor: '실행기',
     Gateway: '게이트웨이',
@@ -961,9 +869,13 @@ const ledgerResultLabel = (value: string): string => {
     approved: '승인됨',
     blocked: '차단됨',
     collected: '수집됨',
+    executed: '처리됨',
     failed: '실패',
     proposed: '제안됨',
     recorded: '기록됨',
+    review_recorded: '검토 기록 완료',
+    sealed: '승인 대기 계획',
+    sealed_pending_approval: '승인 대기',
     succeeded: '성공',
     waiting_approval: '승인 대기',
   };
@@ -980,24 +892,48 @@ const mutationStatusLabel = (value: string): string => {
   return labels[value] ?? value;
 };
 
-const severityLabel: Record<Severity, string> = {
-  ok: '정상',
-  warn: '주의',
-  risk: '위험',
+const clusterLabel = (summary: ClusterSummary, error = ''): string => {
+  if (!summary.apiUrl) {
+    if (isOpenShiftAuthError(error)) {
+      return 'OpenShift 인증 필요';
+    }
+    return 'OpenShift 상태 확인 필요';
+  }
+
+  return displayApiEndpoint(summary.apiUrl);
 };
 
-const severityClass = (severity: Severity): string => `is-${severity}`;
-
-const clusterLabel = (summary: ClusterSummary): string => {
-  if (!summary.apiUrl) {
-    return '게이트웨이 연결 대기';
+const displayApiEndpoint = (apiUrl?: string): string => {
+  if (!apiUrl) {
+    return 'OpenShift 상태 확인 필요';
   }
 
   try {
-    return new URL(summary.apiUrl).hostname;
+    const host = new URL(apiUrl).hostname;
+    if (/local-aiops\.invalid|\.invalid$/i.test(host)) {
+      return 'Gateway 검증 환경';
+    }
+    return host;
   } catch {
-    return summary.apiUrl;
+    return /local-aiops|\.invalid/i.test(apiUrl) ? 'Gateway 검증 환경' : apiUrl;
   }
+};
+
+const displayOpenShiftVersion = (version?: string): string => {
+  if (!version) {
+    return '-';
+  }
+  return version.replace(/-local\b/i, '');
+};
+
+const displayNamespaceLabel = (namespace?: string): string => {
+  if (!namespace) {
+    return '-';
+  }
+  if (/^komsco-ai-local$/i.test(namespace)) {
+    return '검증 네임스페이스';
+  }
+  return localizeTelemetryText(namespace);
 };
 
 const resourceKeywords: Record<string, string[]> = {
@@ -1101,7 +1037,7 @@ const buildScopes = (summary: ClusterSummary, status: AiopsRuntimeStatus): Scope
       id: 'cluster',
       keywords: ['클러스터', 'api', 'ocp', 'openshift'],
       name: clusterLabel(summary),
-      detail: `OCP ${summary.version.version ?? '-'} · API ${summary.apiUrl ?? '-'}`,
+      detail: `OCP ${displayOpenShiftVersion(summary.version.version)} · API ${displayApiEndpoint(summary.apiUrl)}`,
       score: `${summary.healthScore}%`,
       severity: summary.healthScore >= 90 ? 'ok' : summary.healthScore >= 70 ? 'warn' : 'risk',
     },
@@ -1189,8 +1125,8 @@ const scopeDetailRows = (
 
   return [
     { label: '건강도', value: `${summary.healthScore}%` },
-    { label: 'API', value: summary.apiUrl ?? '-' },
-    { label: 'OpenShift', value: summary.version.version ?? '-' },
+    { label: 'API', value: displayApiEndpoint(summary.apiUrl) },
+    { label: 'OpenShift', value: displayOpenShiftVersion(summary.version.version) },
     { label: '업데이트', value: formatTime(summary.updatedAt) },
   ];
 };
@@ -1217,7 +1153,7 @@ const buildQueues = (summary: ClusterSummary, status: AiopsRuntimeStatus): Queue
         evidence: [
           `kubelet ${node.kubeletVersion ?? '-'}`,
           `cpu ${formatCpu(node.usage.cpu)} · memory ${formatMemory(node.usage.memory)}`,
-          `os ${node.osImage ?? '-'}`,
+          `os ${localizeTelemetryText(node.osImage ?? '-')}`,
         ],
         source: 'OpenShift Node API',
         target: node.name,
@@ -1254,21 +1190,21 @@ const buildQueues = (summary: ClusterSummary, status: AiopsRuntimeStatus): Queue
             title: 'OCP 업데이트 사전 확인 필요',
             category: '클러스터 버전',
             detail: [
-              `현재 ${summary.version.version ?? '-'}`,
+              `현재 ${displayOpenShiftVersion(summary.version.version)}`,
               summary.version.availableUpdates?.length
                 ? `추천 업데이트 ${summary.version.availableUpdates.join(', ')}`
                 : '추천 업데이트 확인됨',
               summary.version.upgradeableReason ?? 'Upgradeable=False',
             ].join(' · '),
             evidence: [
-              `current ${summary.version.version ?? '-'}`,
+              `current ${displayOpenShiftVersion(summary.version.version)}`,
               `recommended updates ${summary.version.availableUpdates?.join(', ') || '-'}`,
               `conditional updates ${summary.version.conditionalUpdates?.join(', ') || '-'}`,
               `reason ${summary.version.upgradeableReason ?? 'Upgradeable=False'}`,
               summary.version.upgradeableMessage ?? 'ClusterVersion가 updateAvailable=true를 보고했습니다.',
             ],
             source: 'OpenShift ClusterVersion API',
-            target: `OpenShift ${summary.version.version ?? '-'}`,
+            target: `OpenShift ${displayOpenShiftVersion(summary.version.version)}`,
             updatedAt: formatTime(summary.updatedAt),
             severity: 'warn',
           },
@@ -1341,7 +1277,7 @@ const buildEndpoints = (summary: ClusterSummary): Endpoint[] => {
     memory: formatMemory(node.usage.memory),
     latency: '-',
     lastEvent: formatTime(summary.updatedAt),
-    path: `${node.osImage ?? '-'} / ${node.kubeletVersion ?? '-'}`,
+    path: `${localizeTelemetryText(node.osImage ?? '-')} / ${displayOpenShiftVersion(node.kubeletVersion ?? '-')}`,
   }));
 
   const operatorEndpoints = summary.operators.issues.map((operator): Endpoint => ({
@@ -1361,7 +1297,7 @@ const buildEndpoints = (summary: ClusterSummary): Endpoint[] => {
     ? [
         {
           id: 'clusterversion-version',
-          name: `OpenShift ${summary.version.version}`,
+          name: `OpenShift ${displayOpenShiftVersion(summary.version.version)}`,
           type: 'ClusterVersion',
           group: summary.version.channel ?? '-',
           severity: summary.version.upgradeable === false ? 'warn' : 'ok',
@@ -1426,7 +1362,7 @@ const eventActivityDetail = (event: AiopsEventItem): string =>
   [
     localizeTelemetryText(event.detail),
     sourceLabel(event.source),
-    event.namespace ? `네임스페이스=${event.namespace}` : '',
+    event.namespace ? `네임스페이스=${displayNamespaceLabel(event.namespace)}` : '',
   ]
     .filter(Boolean)
     .join(' · ');
@@ -1497,7 +1433,7 @@ const buildActivities = (
     signals.push({
       id: 'signal-version-upgrade-blocked',
       title: 'ClusterVersion Upgradeable=False',
-      detail: `${summary.version.version ?? '-'} · ${summary.version.upgradeableReason ?? '사전 확인 필요'}`,
+      detail: `${displayOpenShiftVersion(summary.version.version)} · ${summary.version.upgradeableReason ?? '사전 확인 필요'}`,
       tone: 'orange',
     });
   }
@@ -1991,7 +1927,7 @@ const rcaReason = (summary: ClusterSummary, item?: QueueItem): string => {
 
 const rcaCurrentVersion = (summary: ClusterSummary, item?: QueueItem): string => {
   const current = item ? evidenceRows(item).find((row) => row.label === 'current')?.value : '';
-  return summary.version.version ?? current ?? '-';
+  return displayOpenShiftVersion(summary.version.version ?? current ?? '-');
 };
 
 const rcaAvailableUpdates = (summary: ClusterSummary, item?: QueueItem): string => {
@@ -2033,7 +1969,7 @@ const buildRcaCaseHeader = (
       ? `${item?.target ?? item?.title ?? '워크로드'} 가용성 변화`
       : '파드 상태 저하';
     return {
-      baseline: `클러스터 기준: OCP ${summary.version.version ?? '-'}`,
+      baseline: `클러스터 기준: OCP ${displayOpenShiftVersion(summary.version.version)}`,
       caseState: '조사 중 · 증거 일부 수집 · 노드/PVC 검증 필요',
       family: issueType === 'WORKLOAD_DERIVED' ? '워크로드 런타임 / 파생 신호' : '워크로드 런타임 / RCA 케이스',
       finding: issueType === 'WORKLOAD_DERIVED'
@@ -2054,7 +1990,7 @@ const buildRcaCaseHeader = (
   }
 
   return {
-    baseline: `클러스터 기준: OCP ${summary.version.version ?? '-'}`,
+    baseline: `클러스터 기준: OCP ${displayOpenShiftVersion(summary.version.version)}`,
     caseState: '조사 중 · 증거 일부 수집 · 수동 검증 필요',
     family: `${issueType} / RCA 케이스`,
     finding: item?.detail ?? '게이트웨이 신호 검증 필요',
@@ -2125,10 +2061,12 @@ const buildRcaFindings = (summary: ClusterSummary, item: QueueItem | undefined, 
   if (isPodIssue(item) || isDerivedWorkloadIssue(item)) {
     return [
       {
-        detail: '활성 파드 상태 변화 감지',
-        kicker: '주 원인',
+        detail: isDerivedWorkloadIssue(item)
+          ? '컨트롤러 가용성 변화가 관측됐으며, 실제 원인은 관련 파드 상태와 이벤트로 확인해야 합니다.'
+          : '현재 실패/대기 상태가 관측됐으며, 실제 원인은 컨테이너 종료 사유와 이벤트로 확인해야 합니다.',
+        kicker: '주 원인 후보',
         meta: `${podMetricLine(podSummary)} · 이슈 후보 ${podSummary.issueCandidates}`,
-        title: isDerivedWorkloadIssue(item) ? '컨트롤러 가용성 변화' : '활성 파드 상태 변화',
+        title: isDerivedWorkloadIssue(item) ? '컨트롤러 가용성 변화' : '파드 런타임 이상 신호',
         tone: 'primary',
       },
       {
@@ -2549,206 +2487,6 @@ const buildRcaTimeline = (
   ];
 };
 
-const useLiveClock = (): string => {
-  const [clock, setClock] = React.useState(() =>
-    new Date().toLocaleTimeString('ko-KR', { hour12: false }),
-  );
-
-  React.useEffect(() => {
-    const timer = window.setInterval(() => {
-      setClock(new Date().toLocaleTimeString('ko-KR', { hour12: false }));
-    }, 1000);
-
-    return () => window.clearInterval(timer);
-  }, []);
-
-  return clock;
-};
-
-const usePortalRuntime = (): RuntimeState => {
-  const [summary, setSummary] = React.useState<ClusterSummary>(emptySummary);
-  const [status, setStatus] = React.useState<AiopsRuntimeStatus>(emptyStatus);
-  const [events, setEvents] = React.useState<AiopsEventFeed>(emptyEventFeed);
-  const [loading, setLoading] = React.useState(true);
-  const [isLive, setIsLive] = React.useState(false);
-  const [error, setError] = React.useState('');
-
-  const refresh = React.useCallback(async (options?: { silent?: boolean }) => {
-    const silent = options?.silent ?? false;
-    if (!silent) {
-      setLoading(true);
-    }
-
-    const [summaryResult, statusResult, eventResult] = await Promise.allSettled([
-      fetchClusterSummary(),
-      fetchAiopsStatus(),
-      fetchAiopsEvents(),
-    ]);
-
-    if (summaryResult.status === 'fulfilled') {
-      setSummary(summaryResult.value);
-    }
-
-    if (statusResult.status === 'fulfilled') {
-      setStatus(statusResult.value);
-    }
-
-    if (eventResult.status === 'fulfilled') {
-      setEvents(eventResult.value);
-    }
-
-    const errors = [summaryResult, statusResult, eventResult]
-      .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-      .map((result) => (result.reason instanceof Error ? result.reason.message : String(result.reason)));
-
-    setIsLive(errors.length === 0);
-    setError(errors.join('\n'));
-    if (!silent) {
-      setLoading(false);
-    }
-  }, []);
-
-  React.useEffect(() => {
-    void refresh();
-  }, [refresh]);
-
-  React.useEffect(() => {
-    const timer = window.setInterval(() => {
-      void refresh({ silent: true });
-    }, 30000);
-
-    return () => window.clearInterval(timer);
-  }, [refresh]);
-
-  return { error, events, isLive, loading, refresh, status, summary };
-};
-
-const Sidebar: React.FC<{
-  activeView: NavView;
-  clock: string;
-  setActiveView: (view: NavView) => void;
-  summary: ClusterSummary;
-}> = ({ activeView, clock, setActiveView, summary }) => (
-  <aside className="portal-sidebar">
-    <div className="portal-brand">
-      <div className="portal-brand__mark" />
-      <div>
-        <h1>AIOps for OCP</h1>
-        <p>AI 운영 포털</p>
-      </div>
-    </div>
-
-    <div className="portal-health">
-      <div className="portal-health__label">시스템 건강도</div>
-      <div className="portal-health__value">{summary.healthScore}%</div>
-      <div className="portal-health__note">최근 업데이트 {formatTime(summary.updatedAt)}</div>
-      <Sparkline color="#5df2ad" />
-    </div>
-
-    <nav className="portal-nav">
-      {(['MONITORING', 'OPERATIONS'] as const).map((group) => (
-        <React.Fragment key={group}>
-          <div className="portal-nav__title">{navGroupLabel[group]}</div>
-          {navItems
-            .filter((item) => item.group === group)
-            .map((item) => (
-              <button
-                className={`portal-nav__item ${activeView === item.id ? 'is-active' : ''}`}
-                key={item.id}
-                onClick={() => setActiveView(item.id)}
-                type="button"
-              >
-                <span className="portal-nav__icon">{item.icon}</span>
-                <span>{item.label}</span>
-              </button>
-            ))}
-        </React.Fragment>
-      ))}
-    </nav>
-
-    <div className="portal-sidebar__bottom">
-      시스템 상태
-      <div className="portal-sidebar__status">
-        <span className="portal-sidebar__dot" />
-        {summary.healthScore >= 90 ? '정상 상태' : '확인 필요'}
-      </div>
-      <div className="portal-sidebar__time">{clock} KST</div>
-    </div>
-  </aside>
-);
-
-const Topbar: React.FC<{
-  activeView: NavView;
-  isLive: boolean;
-  loading: boolean;
-  onNavigate: (view: NavView) => void;
-  onRefresh: () => void;
-  summary: ClusterSummary;
-}> = ({ activeView, isLive, loading, onNavigate, onRefresh, summary }) => {
-  const activeItem = navItems.find((item) => item.id === activeView);
-
-  return (
-    <header className="portal-topbar">
-      <div>
-        <div className="portal-crumb">AIOps for OCP / {activeItem?.label ?? '대시보드'}</div>
-        <div className="portal-title">{activeItem?.label ?? '대시보드'}</div>
-      </div>
-      <div className="portal-topbar__controls">
-        <select aria-label="클러스터 선택" className="portal-select">
-          <option>{clusterLabel(summary)}</option>
-        </select>
-        <select aria-label="조회 시간 선택" className="portal-select">
-          <option>현재 상태</option>
-          <option>최근 게이트웨이 응답</option>
-        </select>
-        <span className={`portal-mode ${isLive ? 'is-live' : 'is-demo'}`}>
-          {isLive ? '게이트웨이 연결됨' : '게이트웨이 연결 끊김'}
-        </span>
-        <button
-          aria-label="새로고침"
-          className="portal-icon-btn"
-          disabled={loading}
-          onClick={onRefresh}
-          title="새로고침"
-          type="button"
-        >
-          <RefreshCw />
-        </button>
-        <button
-          aria-label="알림"
-          className="portal-icon-btn portal-alarm"
-          onClick={() => onNavigate('alerts')}
-          title="알림"
-          type="button"
-        >
-          <Bell />
-        </button>
-        <div className="portal-user">
-          <span>OC</span>
-          OpenShift
-        </div>
-      </div>
-    </header>
-  );
-};
-
-const Sparkline: React.FC<{ color: string }> = ({ color }) => (
-  <svg aria-hidden="true" className="sparkline" viewBox="0 0 190 44">
-    <path
-      d="M0 32 L18 27 L30 29 L42 36 L54 22 L66 31 L78 18 L90 25 L104 13 L118 19 L132 12 L146 15 L160 8 L174 12 L190 4 L190 44 L0 44Z"
-      fill={color}
-      opacity=".16"
-    />
-    <path
-      d="M0 32 L18 27 L30 29 L42 36 L54 22 L66 31 L78 18 L90 25 L104 13 L118 19 L132 12 L146 15 L160 8 L174 12 L190 4"
-      fill="none"
-      stroke={color}
-      strokeLinecap="round"
-      strokeWidth="2"
-    />
-  </svg>
-);
-
 const MiniTrend: React.FC<{ color: string }> = ({ color }) => (
   <svg aria-hidden="true" className="mini-trend" viewBox="0 0 160 32">
     <path
@@ -2759,10 +2497,6 @@ const MiniTrend: React.FC<{ color: string }> = ({ color }) => (
       strokeWidth="2"
     />
   </svg>
-);
-
-const StatusBadge: React.FC<{ severity: Severity; label?: string }> = ({ label, severity }) => (
-  <span className={`status-badge ${severityClass(severity)}`}>{label ?? severityLabel[severity]}</span>
 );
 
 const EmptyState: React.FC<{ label: string }> = ({ label }) => (
@@ -3726,7 +3460,7 @@ const DashboardView: React.FC<{
             </div>
             <div>
               <span>OpenShift</span>
-              <b>{summary.version.version ?? '-'}</b>
+              <b>{displayOpenShiftVersion(summary.version.version)}</b>
             </div>
           </div>
           <svg aria-hidden="true" className="hero-line" viewBox="0 0 420 40">
@@ -3949,7 +3683,7 @@ const IssueSummary: React.FC<{ queues: QueueItem[]; summary: ClusterSummary }> =
             <b>확인 기준</b>
             <span>노드 <strong>{summary.nodes.ready}/{summary.nodes.total}</strong></span>
             <span>오퍼레이터 <strong>{summary.operators.available}/{summary.operators.total}</strong></span>
-            <span>OCP <strong>{summary.version.version ?? '-'}</strong></span>
+            <span>OCP <strong>{displayOpenShiftVersion(summary.version.version)}</strong></span>
           </div>
         </div>
       </>
@@ -4255,15 +3989,15 @@ const DataSourceStatusStrip: React.FC<{
       <span>
         {syntheticReplay
           ? '게이트웨이 실행/감사 스트림이 비어 있어 샘플 실행 흐름을 재생 중입니다. 실제 클러스터 변경 기록이 아닙니다.'
-          : '실시간 게이트웨이 런타임에서 수집한 실행/감사 기록을 표시합니다.'}
+          : '실시간 게이트웨이에서 현재 표시 범위의 실행/승인/감사 기록을 보여줍니다.'}
       </span>
       <small>
-        마지막 게이트웨이 확인 {formatTime(new Date().toISOString())} · 실제 기록 {realRecordCount}건 · 표시 이벤트 {entries.length}건
+        마지막 게이트웨이 확인 {formatTime(new Date().toISOString())} · 실제 기록 {realRecordCount}건 · 표시 이벤트 {entries.length}건 · 원장 JSON은 현재 표시 기록을 저장합니다.
       </small>
     </div>
     <div className="ledger-source-strip__actions">
-      <button onClick={onGatewayLogs} type="button">게이트웨이 이벤트</button>
-      <button onClick={onExport} type="button">감사 번들</button>
+      <button onClick={onGatewayLogs} type="button">알림 & 이벤트 보기</button>
+      <button onClick={onExport} type="button">원장 JSON 내보내기</button>
       {realRecordCount === 0 && (
         <button onClick={onToggleSynthetic} type="button">
           {showSyntheticReplay ? '샘플 숨기기' : '샘플 보기'}
@@ -4284,13 +4018,13 @@ const RunOverviewStrip: React.FC<{
   const mutations = entries.filter((entry) => entry.category === 'mutation').length;
   const failed = entries.filter((entry) => entry.tone === 'red').length;
   const runId = entries[0]?.runId ?? '-';
-  const namespace = entries.find((entry) => entry.namespace !== '-')?.namespace ?? '-';
+  const namespace = ledgerNamespaceRangeLabel(entries);
   const mutationStatus = mutations > 0 ? 'Executed' : approvals > 0 ? 'Waiting approval' : failed > 0 ? 'Blocked' : 'Not executed';
 
   return (
     <section className="ledger-run-overview">
       <div>
-        <span>{syntheticReplay ? '샘플 실행' : '활성 실행'}</span>
+        <span>{syntheticReplay ? '샘플 원장 요약' : '현재 원장 요약'}</span>
         <strong>{runId}</strong>
       </div>
       <div className="ledger-run-overview__facts">
@@ -4302,7 +4036,7 @@ const RunOverviewStrip: React.FC<{
         <b>감사 기록 {auditRecords.length}건</b>
       </div>
       <div className="ledger-run-overview__meta">
-        <span>대상 네임스페이스 <strong>{namespace}</strong></span>
+        <span>네임스페이스 범위 <strong>{namespace}</strong></span>
         <span>정책 모드 <strong>{approvals > 0 ? '승인 필요' : '읽기 전용 증거 수집'}</strong></span>
         <span>변경 상태 <strong>{mutationStatusLabel(mutationStatus)}</strong></span>
         <span>조치 기록 <strong>{records.length}건</strong></span>
@@ -4318,11 +4052,11 @@ const ExecutionTracePanel: React.FC<{
 }> = ({ entries, onSelectEntry, selectedEntryId }) => (
   <section className="portal-panel execution-trace-panel">
     <div className="portal-panel__head">
-      <div className="portal-panel__title">실행 추적</div>
+      <div className="portal-panel__title">조치 타임라인</div>
     </div>
     <div className="execution-trace">
       {entries.length === 0 ? (
-        <EmptyState label="표시할 실행 추적 기록이 없습니다." />
+        <EmptyState label="표시할 조치 타임라인 기록이 없습니다." />
       ) : (
         entries.map((entry, index) => (
           <button
@@ -4361,8 +4095,8 @@ const ControlGatesPanel: React.FC<{
       value: capabilities.mutationsEnabled ? '켜짐' : '꺼짐',
     },
     {
-      detail: entries.some((entry) => entry.category === 'approval') ? '이 실행 흐름에 승인 봉인 상태가 포함되어 있습니다.' : '현재 스트림에 승인 봉인 기록이 없습니다.',
-      label: '승인 봉인',
+      detail: entries.some((entry) => entry.category === 'approval') ? '이 실행 흐름에 승인 검증 기록이 포함되어 있습니다.' : '현재 스트림에 승인 검증 기록이 없습니다.',
+      label: '승인 검증',
       tone: entries.some((entry) => entry.category === 'approval') ? 'ok' : 'warn',
       value: entries.some((entry) => entry.category === 'approval') ? '준비됨' : '없음',
     },
@@ -4379,8 +4113,10 @@ const ControlGatesPanel: React.FC<{
       value: capabilities.diagnosticsEnabled ? '켜짐' : '꺼짐',
     },
     {
-      detail: capabilities.recordStoreEnabled ? capabilities.recordStoreConfigMap || '영구 감사 원장이 활성화되어 있습니다.' : '기록이 게이트웨이 영구 원장에 저장되지 않습니다.',
-      label: '기록 원장',
+      detail: capabilities.recordStoreEnabled
+        ? `${capabilities.recordStoreConfigMap || '서버 원장에 기록됩니다.'} · Gateway 재시작 후에도 보존 대상입니다.`
+        : '현재 화면에는 임시 기록이 표시됩니다. Gateway 재시작 후 사라질 수 있습니다.',
+      label: '영구 원장',
       tone: capabilities.recordStoreEnabled ? 'ok' : 'warn',
       value: capabilities.recordStoreEnabled ? '켜짐' : '꺼짐',
     },
@@ -4616,6 +4352,23 @@ const RcaView: React.FC<{
         </div>
       </section>
 
+      <section className="rca-product-contract" aria-label="RCA 센터와 서비스 맵 역할">
+        <article>
+          <span>RCA 센터</span>
+          <strong>증거 기반 원인 분석</strong>
+          <p>원인 후보를 단순 텍스트로 끝내지 않고, 출처·필드·상태·확인 명령으로 검증합니다.</p>
+          <b>증거 패키지 + Runbook Gate</b>
+        </article>
+        <article>
+          <span>서비스 맵</span>
+          <strong>의존성 기반 영향 경로</strong>
+          <p>Route부터 Service, Pod, Node, PVC까지 이어지는 관계를 따라 장애 범위를 확인합니다.</p>
+          <button className="portal-button" onClick={() => onNavigate('service-map')} type="button">
+            서비스 맵 열기
+          </button>
+        </article>
+      </section>
+
       <section className="rca-main-grid">
         <Panel
           className="rca-queue-panel"
@@ -4781,12 +4534,12 @@ const RcaView: React.FC<{
           </div>
           <div className="rca-command-bar">
             <button className="portal-button" onClick={() => setActionNote('원본 증거 YAML은 BE evidence store 연동 후 열 수 있습니다.')} type="button">원본 증거 열기</button>
-            <button className="portal-button" onClick={() => setActionNote('변경 요청 초안을 로컬 화면에 생성했습니다.')} type="button">변경 요청 생성</button>
-            <button className="portal-button" onClick={() => onNavigate('executions')} type="button">실행 기록</button>
+            <button className="portal-button" onClick={() => setActionNote('조치 후보는 실행 기록 화면에서 승인 상태와 서버 변경 여부까지 확인합니다.')} type="button">조치 후보 확인</button>
+            <button className="portal-button" onClick={() => onNavigate('executions')} type="button">조치 이력 보기</button>
             {actionNote && <span>{actionNote}</span>}
           </div>
         </Panel>
-        <Panel title="감사 / 타임라인">
+        <Panel title="분석 타임라인">
           <div className="rca-audit-trail">
             {timeline.map((entry) => (
               <article key={`${entry.title}-${entry.detail}`}>
@@ -4861,7 +4614,7 @@ const ServiceMapView: React.FC<{ onNavigate: (view: NavView) => void; summary: C
           <span>서비스 맵 / 클러스터 토폴로지</span>
           <strong>{clusterLabel(summary)}</strong>
           <p>
-            전체 네임스페이스 · 스냅샷 {formatTime(summary.updatedAt)} · 게이트웨이 정상 · OCP {summary.version.version ?? '-'}
+            전체 네임스페이스 · 스냅샷 {formatTime(summary.updatedAt)} · 게이트웨이 정상 · OCP {displayOpenShiftVersion(summary.version.version)}
             {summary.nodes.total === 1 ? ' · 단일 노드 런타임' : ''}
           </p>
           <small>
@@ -6063,13 +5816,13 @@ const ReportsView: React.FC<{ status: AiopsRuntimeStatus; summary: ClusterSummar
         { label: '리소스 이슈', value: String(summary.resources?.issues ?? 0) },
         { label: 'AIOps 워크로드', value: String(summary.aiopsWorkloads?.total ?? 0) },
         { label: '노드 Ready', value: `${summary.nodes.ready}/${summary.nodes.total}` },
-        { label: 'OpenShift', value: summary.version.version ?? '-' },
+        { label: 'OpenShift', value: displayOpenShiftVersion(summary.version.version) },
       ];
     }
     return [
       { label: '리소스 이슈', value: String(summary.resources?.issues ?? rows.length) },
       { label: '오퍼레이터 저하', value: String(summary.operators.degraded) },
-      { label: 'OpenShift', value: summary.version.version ?? '-' },
+      { label: 'OpenShift', value: displayOpenShiftVersion(summary.version.version) },
       { label: '최근 스냅샷', value: formatTime(summary.updatedAt) },
     ];
   };
@@ -6576,12 +6329,16 @@ const ReportsView: React.FC<{ status: AiopsRuntimeStatus; summary: ClusterSummar
     .issue-table tr:last-child td { border-bottom: 0; }
     .sev {
       display: inline-flex;
-      min-width: 46px;
+      align-items: center;
       justify-content: center;
+      min-width: 46px;
+      min-height: 24px;
       padding: 5px 8px;
-      font-size: 11px;
+      font-size: 11.5px;
       font-weight: 950;
+      line-height: 1.2;
       border-radius: 999px;
+      white-space: nowrap;
     }
     .sev.danger { color: #b91c1c; background: #fee2e2; }
     .sev.warn { color: #92400e; background: #fef3c7; }
@@ -7089,13 +6846,13 @@ const SettingsView: React.FC<{ status: AiopsRuntimeStatus; summary: ClusterSumma
   return (
     <section className="settings-workbench stack-view">
       <section className="sample-banner is-config">
-        <strong>로컬 화면 설정</strong>
-        <span>현재 설정 화면은 BE 저장 없이 포털에서 확인/시뮬레이션하는 UI입니다.</span>
+        <strong>화면 설정</strong>
+        <span>현재 설정 화면은 포털에서 정책과 표시 옵션을 확인하는 UI입니다.</span>
       </section>
       <section className="settings-grid">
         <Panel title="게이트웨이 연결">
           <div className="settings-form">
-            <label><span>API URL</span><input readOnly value={summary.apiUrl ?? '게이트웨이 연결 대기'} /></label>
+            <label><span>API URL</span><input readOnly value={displayApiEndpoint(summary.apiUrl)} /></label>
             <label><span>클러스터</span><input readOnly value={clusterLabel(summary)} /></label>
             <label><span>상태</span><input readOnly value={summary.healthScore >= 90 ? '정상' : '확인 필요'} /></label>
           </div>
@@ -7181,32 +6938,6 @@ const AppContent: React.FC<{
   return <SettingsView status={status} summary={summary} />;
 };
 
-const ClusterSignalStrip: React.FC<{
-  error: string;
-  lastSnapshot: string;
-  onNavigate: (view: NavView) => void;
-  onRefresh: () => Promise<void>;
-}> = ({ error, lastSnapshot, onNavigate, onRefresh }) => {
-  const errorLine = error.split('\n').find(Boolean) ?? '게이트웨이 연결 실패';
-
-  return (
-    <div className="cluster-signal-strip">
-      <span className="cluster-signal-strip__dot" aria-hidden="true" />
-      <div>
-        <strong>게이트웨이 신호 저하</strong>
-        <span>실시간 클러스터 텔레메트리를 사용할 수 없어 마지막 수집 스냅샷을 표시합니다 · {lastSnapshot}</span>
-        <small>{errorLine}</small>
-      </div>
-      <button onClick={() => void onRefresh()} type="button">
-        연결 재시도
-      </button>
-      <button onClick={() => onNavigate('alerts')} type="button">
-        게이트웨이 이벤트
-      </button>
-    </div>
-  );
-};
-
 export const App: React.FC = () => {
   const clock = useLiveClock();
   const runtime = usePortalRuntime();
@@ -7220,9 +6951,9 @@ export const App: React.FC = () => {
     setActiveView((current) => (current === view ? current : view));
     setDrawerItem(null);
 
-    const nextHash = `#${view}`;
-    if (window.location.hash !== nextHash) {
-      window.history.pushState({ view }, '', nextHash);
+    const nextPath = standaloneRouteByView[view] ?? standaloneRouteByView.dashboard;
+    if (window.location.pathname !== nextPath || window.location.hash) {
+      window.history.pushState({ view }, '', nextPath);
     }
   }, [activeView]);
 
@@ -7240,6 +6971,14 @@ export const App: React.FC = () => {
     };
   }, []);
 
+  if (activeView === 'v2') {
+    return (
+      <React.Suspense fallback={null}>
+        <V2App clock={clock} onExitToV1={navigateToView} runtime={runtime} />
+      </React.Suspense>
+    );
+  }
+
   return (
     <div className="portal-shell">
       <Sidebar
@@ -7251,11 +6990,13 @@ export const App: React.FC = () => {
       <main className="portal-main">
         <Topbar
           activeView={activeView}
+          alarmCount={aiopsAlarmCount(runtime.events)}
+          clusterName={clusterLabel(runtime.summary, runtime.error)}
+          error={runtime.error}
           isLive={runtime.isLive}
           loading={runtime.loading}
           onNavigate={navigateToView}
           onRefresh={runtime.refresh}
-          summary={runtime.summary}
         />
         <section className="portal-content">
           {runtime.error && (

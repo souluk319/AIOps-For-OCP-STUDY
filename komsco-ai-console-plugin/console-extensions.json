@@ -2,59 +2,126 @@
   {
     "type": "console.navigation/section",
     "properties": {
-      "id": "komsco-aiops",
+      "id": "cywell-aiops",
       "perspective": "admin",
-      "name": "AIOps"
+      "name": "AIOps",
+      "insertAfter": "administration"
     }
   },
   {
     "type": "console.navigation/href",
     "properties": {
-      "id": "komsco-aiops-dashboard",
+      "id": "cywell-aiops-dashboard",
       "perspective": "admin",
-      "section": "komsco-aiops",
-      "name": "Dashboard",
-      "href": "/aiops",
-      "insertAfter": "home"
+      "section": "cywell-aiops",
+      "name": "대시보드",
+      "href": "/dashboards/aiops"
     }
   },
   {
     "type": "console.navigation/href",
     "properties": {
-      "id": "komsco-aiops-audit",
+      "id": "cywell-aiops-executions",
       "perspective": "admin",
-      "section": "komsco-aiops",
-      "name": "감사",
-      "href": "/aiops/audit",
-      "startsWith": ["/aiops/audit"]
-    }
-  },
-  {
-    "type": "console.navigation/href",
-    "properties": {
-      "id": "komsco-aiops-executions",
-      "perspective": "admin",
-      "section": "komsco-aiops",
+      "section": "cywell-aiops",
       "name": "실행 기록",
-      "href": "/aiops/executions",
-      "startsWith": ["/aiops/executions"]
+      "href": "/dashboards/aiops/executions",
+      "startsWith": ["/dashboards/aiops/executions"]
     }
   },
   {
     "type": "console.navigation/href",
     "properties": {
-      "id": "komsco-aiops-policy",
+      "id": "cywell-aiops-rca",
       "perspective": "admin",
-      "section": "komsco-aiops",
-      "name": "정책",
-      "href": "/aiops/policy",
-      "startsWith": ["/aiops/policy"]
+      "section": "cywell-aiops",
+      "name": "RCA 센터",
+      "href": "/dashboards/aiops/audit",
+      "startsWith": ["/dashboards/aiops/audit"]
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "cywell-aiops-service-map",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "name": "서비스 맵",
+      "href": "/dashboards/aiops/service-map",
+      "startsWith": ["/dashboards/aiops/service-map"]
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "cywell-aiops-endpoints",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "name": "클러스터 리소스",
+      "href": "/dashboards/aiops/endpoints",
+      "startsWith": ["/dashboards/aiops/endpoints"]
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "cywell-aiops-alerts",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "name": "알림 & 이벤트",
+      "href": "/dashboards/aiops/alerts",
+      "startsWith": ["/dashboards/aiops/alerts"]
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "cywell-aiops-docs",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "name": "위키 문서 관리",
+      "href": "/dashboards/aiops/docs",
+      "insertAfter": "cywell-aiops-operations-separator",
+      "startsWith": ["/dashboards/aiops/docs"]
+    }
+  },
+  {
+    "type": "console.navigation/separator",
+    "properties": {
+      "id": "cywell-aiops-operations-separator",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "insertAfter": "cywell-aiops-alerts"
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "cywell-aiops-reports",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "name": "보고서",
+      "href": "/dashboards/aiops/reports",
+      "insertAfter": "cywell-aiops-docs",
+      "startsWith": ["/dashboards/aiops/reports"]
+    }
+  },
+  {
+    "type": "console.navigation/href",
+    "properties": {
+      "id": "cywell-aiops-settings",
+      "perspective": "admin",
+      "section": "cywell-aiops",
+      "name": "설정",
+      "href": "/dashboards/aiops/settings",
+      "insertAfter": "cywell-aiops-reports",
+      "startsWith": ["/dashboards/aiops/settings"]
     }
   },
   {
     "type": "console.page/route",
     "properties": {
-      "path": "/aiops",
+      "path": "/dashboards/aiops",
       "exact": true,
       "perspective": "admin",
       "component": { "$codeRef": "AiopsDashboardPage" }
@@ -63,7 +130,7 @@
   {
     "type": "console.page/route",
     "properties": {
-      "path": "/aiops/audit",
+      "path": "/dashboards/aiops/audit",
       "exact": true,
       "perspective": "admin",
       "component": { "$codeRef": "AiopsAuditPage" }
@@ -72,7 +139,43 @@
   {
     "type": "console.page/route",
     "properties": {
-      "path": "/aiops/executions",
+      "path": "/dashboards/aiops/service-map",
+      "exact": true,
+      "perspective": "admin",
+      "component": { "$codeRef": "AiopsServiceMapPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "path": "/dashboards/aiops/endpoints",
+      "exact": true,
+      "perspective": "admin",
+      "component": { "$codeRef": "AiopsEndpointsPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "path": "/dashboards/aiops/alerts",
+      "exact": true,
+      "perspective": "admin",
+      "component": { "$codeRef": "AiopsAlertsPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "path": "/dashboards/aiops/docs",
+      "exact": true,
+      "perspective": "admin",
+      "component": { "$codeRef": "AiopsDocsPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "path": "/dashboards/aiops/executions",
       "exact": true,
       "perspective": "admin",
       "component": { "$codeRef": "AiopsExecutionRecordsPage" }
@@ -81,10 +184,34 @@
   {
     "type": "console.page/route",
     "properties": {
-      "path": "/aiops/policy",
+      "path": "/dashboards/aiops/policy",
       "exact": true,
       "perspective": "admin",
       "component": { "$codeRef": "AiopsPolicyPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "path": "/dashboards/aiops/reports",
+      "exact": true,
+      "perspective": "admin",
+      "component": { "$codeRef": "AiopsReportsPage" }
+    }
+  },
+  {
+    "type": "console.page/route",
+    "properties": {
+      "path": "/dashboards/aiops/settings",
+      "exact": true,
+      "perspective": "admin",
+      "component": { "$codeRef": "AiopsPolicyPage" }
+    }
+  },
+  {
+    "type": "console.flag",
+    "properties": {
+      "handler": { "$codeRef": "AIOpsFlags.enableLightspeedPluginFlag" }
     }
   },
   {
@@ -92,6 +219,13 @@
     "properties": {
       "provider": { "$codeRef": "NullContextProvider" },
       "useValueHook": { "$codeRef": "useAssistantOverlay" }
+    }
+  },
+  {
+    "type": "console.action/provider",
+    "properties": {
+      "contextId": "ols-open-handler",
+      "provider": { "$codeRef": "useOpenAIOps" }
     }
   }
 ]

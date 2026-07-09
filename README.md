@@ -2,6 +2,22 @@
 
 Local source workspace for the KOMSCO OpenShift AI assistant.
 
+## 회사 서버 배포
+
+회사 OKD/OCP OperatorHub에 Cywell 제공 AIOps를 등록할 때는 먼저 [COMPANY_DEPLOY.md](COMPANY_DEPLOY.md)를 본다.
+
+최소 순서:
+
+```bash
+task aiops:company:check
+task aiops:company:publish
+task aiops:company:status
+
+# 설치 승인 후에만
+task aiops:company:install
+task aiops:company:status
+```
+
 ## Layout
 
 ```text
@@ -9,8 +25,8 @@ komsco-ai-console-plugin/
   OpenShift Console Dynamic Plugin based on console-plugin-template release-4.20.
 
 komsco-ai-portal/
-  Standalone React SPA portal. It is frontend-only and connects to a separate
-  Gateway/BFF through `/v1/*` APIs.
+  Standalone React SPA portal for AIOps for OCP. It is frontend-only and calls
+  the Gateway/BFF through `/v1/*` APIs.
 
 komsco-ai-gateway/
   FastAPI gateway/BFF for UserToken forwarding and OpenShift Lightspeed
@@ -30,11 +46,11 @@ After VPN/hosts setup and `oc login`, run the local development loop with
 Task:
 
 ```bash
-task be:dev
+AIOPS_GATEWAY_MODE=read-only task be:dev
 ```
 
-`task be:dev` asks which mode to run and defaults to `실험 무제한` for the
-internal development network:
+For AIOps catalog work, the packaged runtime defaults to executable Agentic
+Operator mode. Local development can still choose a safer mode explicitly:
 
 - `읽기 전용`: analysis/planning only.
 - `실행 가능`: submit approved typed actions through the cluster Action
@@ -49,17 +65,17 @@ In another terminal:
 task fe:dev
 ```
 
-Standalone SPA portal:
+Standalone AIOps for OCP portal:
 
 ```bash
 task portal:dev
 ```
 
-`task portal:dev` starts `komsco-ai-portal` with Vite. The SPA is independent
-from the OpenShift Console plugin and proxies `/v1/*` to the local gateway on
-`http://127.0.0.1:18080` by default. Override with `AIOPS_GATEWAY_ORIGIN` when
-the separated backend runs elsewhere. If the backend is unavailable, the portal
-renders reviewable demo data.
+`task portal:dev` starts the independent portal on `http://localhost:5173` and
+proxies `/v1/*` to `AIOPS_GATEWAY_ORIGIN`, defaulting to
+`http://127.0.0.1:18080`. The task injects the current CLI token at runtime with
+`oc whoami -t` so the portal sees the same company OCP data as the local console
+plugin. Do not commit real tokens to `.env.example`.
 
 `task be:dev` port-forwards
 `openshift-lightspeed/lightspeed-app-server:8443` to `127.0.0.1:18443` and
@@ -68,25 +84,21 @@ at that local Lightspeed endpoint. In `실행 가능` and `실험 무제한` mod
 same task also port-forwards the cluster `komsco-ai-action-executor:8080`
 service to the local gateway and sets `KOMSCO_AI_ENABLE_MUTATIONS=true`.
 `실험 무제한` additionally sets `KOMSCO_AI_ENABLE_UNRESTRICTED_COMMANDS=true`.
-In that mode, requests such as `web-api 파드 3개로 올려줘` are converted to a
-typed AIOps action, auto-approved for the local lab, executed through the Action
-Executor path, and verified in the same chat response. It is intended only for
-disposable local labs where direct host command execution is acceptable.
+It is intended only for disposable local labs where direct host command
+execution is acceptable. Do not use it for the company OCP catalog work.
 
 `task fe:dev` starts the plugin webpack dev server on `http://127.0.0.1:9001`
 and then starts the local OpenShift Console bridge on `http://localhost:9000`.
 The bridge proxy forwards the assistant API path to `http://localhost:18080`.
 
-The local console bridge captures the current `oc` bearer token when it starts.
-If that token expires, `task fe:dev` validates the token with the API server and
-stops/restarts the bridge instead of keeping a broken `401 Unauthorized` console
-session alive. A static `.env.local` `OPENSHIFT_TOKEN` is not refreshable by
-itself; replace it when it expires, or configure local-only
-`OPENSHIFT_USERNAME`/`OPENSHIFT_PASSWORD` credentials. For custom SSO flows,
-configure `OPENSHIFT_RELOGIN_COMMAND` to run `oc login` and produce a fresh valid
-session. When either relogin source is configured, the dev loop uses it after
-token/health failures, verifies `oc whoami`, and restarts the bridge with the
-new token.
+The local console bridge reads the current `oc` bearer token at startup with
+`oc whoami -t`. Do not store `OPENSHIFT_TOKEN` in `.env.local`; keep the CLI
+session fresh with `oc login` instead. If the token expires, `task fe:dev`
+validates the API session and stops/restarts the bridge instead of keeping a
+broken `401 Unauthorized` console session alive. For unattended local refresh,
+configure local-only `OPENSHIFT_USERNAME`/`OPENSHIFT_PASSWORD` credentials or an
+`OPENSHIFT_RELOGIN_COMMAND` that runs `oc login` and leaves `oc whoami -t`
+returning a fresh token.
 
 The assistant supports image attachments in the local chat UI. The gateway
 validates image type and size, optionally runs a gateway-side vision
@@ -96,10 +108,10 @@ avoiding image attachment rejection in current OLS deployments.
 
 OLS owns live read-only OpenShift observation through its MCP tools. The gateway
 owns validation, redaction, streaming normalization, attachments, and future
-internal integrations. See [docs/ols-gateway-tool-boundary.md](docs/ols-gateway-tool-boundary.md).
+internal integrations. See [docs/architecture/ols-gateway-tool-boundary.md](docs/architecture/ols-gateway-tool-boundary.md).
 
 The current implementation follows the approved security envelope from
-[docs/aiops-agent-architecture-proposal.md](docs/aiops-agent-architecture-proposal.md):
+[docs/architecture/aiops-agent-architecture-proposal.md](docs/architecture/aiops-agent-architecture-proposal.md):
 
 - Gateway keeps the console `UserToken` at the boundary and forwards it only to
   OpenShift/Lightspeed APIs that need it.
@@ -149,8 +161,38 @@ yarn start-console
 ```
 
 `start-console.sh` defaults `BRIDGE_PLUGIN_PROXY` to forward
-`/api/proxy/plugin/komsco-ai-console-plugin/ai-gateway/` to the local gateway
-on `http://localhost:8080`.
+`/api/proxy/plugin/cywell-aiops-console-plugin/ai-gateway/` to the local gateway
+on `http://localhost:18080`.
+
+## AIOps Catalog-Safe Path
+
+Use this path for the current mission. It creates the Cywell-provided AIOps
+OperatorHub catalog card:
+
+```bash
+task aiops:company:check
+task aiops:company:publish
+task aiops:company:status
+```
+
+The protected names for this fork are:
+
+- package: `cywell-aiops`
+- catalog: `cywell-aiops-catalog`
+- namespace: `cywell-aiops`
+- ConsolePlugin: `cywell-aiops-console-plugin`
+- route base: `/dashboards/aiops`
+
+Optional install is deliberately gated:
+
+```bash
+task aiops:company:install
+task aiops:company:status
+```
+
+Do not use `task olm:deploy`, `task olm:release`, `task olm:install`,
+`task catalog:deploy`, `task catalog:release`, or `scripts/enable-console-plugin.sh`
+for this AIOps catalog registration stage.
 
 ## OCP Dev Integration
 
@@ -174,11 +216,11 @@ helm upgrade -i komsco-ai-console-plugin \
   -f openshift/helm-values/console-plugin-dev.yaml
 ```
 
-Enable the KOMSCO plugin and remove only the Lightspeed UI plugin from the
-active console plugin list:
+The generic dev integration path is legacy for the current AIOps catalog work.
+Do not use it to change the company console plugin list during Ver.0.1.0:
 
 ```bash
-scripts/enable-console-plugin.sh
+KOMSCO_AIOPS_ALLOW_ENABLE_CONSOLE_PLUGIN=cywell-aiops-console-plugin scripts/enable-console-plugin.sh
 ```
 
 ## Official OLM / OperatorHub Deployment
@@ -195,18 +237,23 @@ The operator is intentionally lightweight and runs from the gateway image with
 `python -m komsco_ai_gateway.olm_operator`. OLM owns the operator lifecycle; the
 `AIOpsInstallation` custom resource owns the KOMSCO AIOps runtime.
 
+Generic OLM tasks below are for the shared upstream workflow. For AIOps, prefer
+`task aiops:*` above because it hard-codes collision-safe names and approval
+guards.
+
 Prepare images that are reachable by the cluster:
 
 ```bash
-export KOMSCO_AIOPS_OPERATOR_VERSION=0.1.2
-export KOMSCO_AIOPS_OPERATOR_NAMESPACE=komsco-ai
-export KOMSCO_AIOPS_NAMESPACE=komsco-ai
-export KOMSCO_AIOPS_DISPLAY_NAME="KOMSCO AIOps"
+export KOMSCO_AIOPS_OPERATOR_VERSION=0.1.6
+export KOMSCO_AIOPS_OPERATOR_NAMESPACE=cywell-aiops
+export KOMSCO_AIOPS_NAMESPACE=cywell-aiops
+export KOMSCO_AIOPS_DISPLAY_NAME="AIOps"
+export KOMSCO_AIOPS_CONSOLE_PLUGIN_NAME=cywell-aiops-console-plugin
 export KOMSCO_AIOPS_PROVIDER_NAME=Cywell
 export KOMSCO_AIOPS_CATALOG_PUBLISHER=Cywell
-export KOMSCO_AIOPS_OPERATOR_IMAGE=image-registry.openshift-image-registry.svc:5000/komsco-ai/komsco-ai-gateway:0.1.2
-export KOMSCO_AIOPS_PLUGIN_IMAGE=image-registry.openshift-image-registry.svc:5000/komsco-ai/komsco-ai-console-plugin:0.1.2
-export KOMSCO_AIOPS_GATEWAY_IMAGE=image-registry.openshift-image-registry.svc:5000/komsco-ai/komsco-ai-gateway:0.1.2
+export KOMSCO_AIOPS_OPERATOR_IMAGE=image-registry.openshift-image-registry.svc:5000/cywell-aiops/komsco-ai-gateway:0.1.6
+export KOMSCO_AIOPS_PLUGIN_IMAGE=image-registry.openshift-image-registry.svc:5000/cywell-aiops/komsco-ai-console-plugin:0.1.6
+export KOMSCO_AIOPS_GATEWAY_IMAGE=image-registry.openshift-image-registry.svc:5000/cywell-aiops/komsco-ai-gateway:0.1.6
 ```
 
 `KOMSCO_AIOPS_PROVIDER_NAME=Cywell` is what makes the OpenShift catalog card
@@ -217,13 +264,13 @@ card title. The generated CSV also includes a default SVG icon; override
 asset.
 
 The console sidebar and assistant overlay are installed UI, not catalog preview
-UI. They appear only after the `komsco-ai-console-plugin` ConsolePlugin is
-enabled. For OperatorHub installs, the operator bootstraps a default
-`AIOpsInstallation` by default (`KOMSCO_AIOPS_BOOTSTRAP_INSTALLATION=true`), so
-clicking Install creates the runtime and then enables the ConsolePlugin. Lab
+UI. They appear only after the `cywell-aiops-console-plugin` ConsolePlugin is
+enabled. For OperatorHub installs, the operator does not bootstrap a default
+`AIOpsInstallation` by default (`KOMSCO_AIOPS_BOOTSTRAP_INSTALLATION=false`), so
+clicking Install creates the runtime and then enables the ConsolePlugin. AIOps
 installs default to `mode=execute`, `mutations=true`, and
-`unrestrictedCommands=true`, so the assistant mode selector exposes
-`실험 무제한` immediately after the installed console plugin is loaded.
+`unrestrictedCommands=true` so the developed Agentic Operator features are
+available after deployment.
 
 Source-to-OLM one-shot release:
 
@@ -268,15 +315,18 @@ Useful checks:
 
 ```bash
 task olm:status
-oc get packagemanifest komsco-aiops -n openshift-marketplace
-oc get subscription,csv,aiopsinstallation -n komsco-ai
+oc get packagemanifest cywell-aiops -n openshift-marketplace
+oc get subscription,csv,aiopsinstallation -n cywell-aiops
 ```
 
 To remove the OLM install path:
 
 ```bash
-task olm:uninstall
+KOMSCO_AIOPS_APPROVE_UNINSTALL=cywell-aiops task aiops:uninstall
 ```
+
+`task olm:uninstall` is the generic upstream removal path. Do not use it for
+AIOps unless the generated manifests and target namespace have been reviewed.
 
 To keep the catalog card visible but remove the installed operator/runtime UI
 while testing the OperatorHub Install button:
@@ -316,7 +366,7 @@ Package a chart version and create the Helm repository index:
 
 ```bash
 export KOMSCO_AIOPS_CATALOG_URL=https://charts.example.internal/komsco-aiops
-export KOMSCO_AIOPS_CHART_VERSION=0.1.0
+export KOMSCO_AIOPS_CHART_VERSION=0.1.6
 export KOMSCO_AIOPS_PACKAGE_VALUES=openshift/helm-values/console-plugin-prod.yaml
 task catalog:package
 ```
@@ -352,7 +402,7 @@ To ship an update, build and push new runtime images, update the values file or
 image tags, publish a new chart version, and refresh the catalog repo:
 
 ```bash
-export KOMSCO_AIOPS_CHART_VERSION=0.1.1
+export KOMSCO_AIOPS_CHART_VERSION=0.1.6
 task catalog:package
 # upload dist/software-catalog/* to KOMSCO_AIOPS_CATALOG_URL
 task catalog:register

@@ -1,4 +1,4 @@
-# KOMSCO AIOps Portal
+# AIOps for OCP Portal
 
 Standalone React SPA for the AIOps for OCP portal experience.
 
@@ -21,11 +21,11 @@ Override the target when the Gateway runs elsewhere:
 AIOPS_GATEWAY_ORIGIN=http://127.0.0.1:8080 npm run dev
 ```
 
-When using the local Gateway directly, inject the current `oc` token into the
-dev proxy:
+When using the local Gateway directly, start through the repository task so the
+current `oc` token is injected into the dev proxy at runtime:
 
 ```bash
-AIOPS_DEV_OPENSHIFT_TOKEN="$(oc whoami --show-token)" npm run dev
+task portal:dev
 ```
 
 For production builds, set `VITE_AIOPS_API_BASE_URL` to the Gateway/BFF origin or

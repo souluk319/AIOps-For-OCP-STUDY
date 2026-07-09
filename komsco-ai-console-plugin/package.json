@@ -1,6 +1,6 @@
 {
   "name": "komsco-ai-console-plugin",
-  "version": "0.1.0",
+  "version": "0.1.3",
   "description": "KOMSCO AI assistant dynamic plugin for OpenShift Console",
   "private": true,
   "license": "Apache-2.0",
@@ -9,19 +9,21 @@
     "url": "https://github.com/komsco/komsco-ai-console-plugin.git"
   },
   "scripts": {
-    "clean": "rm -rf dist",
-    "build": "yarn clean && NODE_ENV=production yarn webpack",
-    "build-dev": "yarn clean && yarn webpack",
+    "clean": "node -e \"require('fs').rmSync('dist', { recursive: true, force: true })\"",
+    "build": "yarn clean && NODE_ENV=production yarn webpack && yarn verify-dist",
+    "build-dev": "yarn webpack && yarn verify-dist",
     "start": "yarn webpack serve --progress",
     "start-console": "./start-console.sh",
     "i18n": "./i18n-scripts/build-i18n.sh && node ./i18n-scripts/set-english-defaults.js",
     "lint": "yarn eslint src integration-tests --fix && stylelint 'src/**/*.css' --allow-empty-input --fix",
+    "typecheck": "tsc --noEmit",
     "test-cypress": "cd integration-tests && cypress open",
     "test-cypress-headless": "cd integration-tests && node --max-old-space-size=4096 ../node_modules/.bin/cypress run --browser ${BRIDGE_E2E_BROWSER_NAME:-electron}",
+    "verify-dist": "node ./scripts/verify-plugin-dist.cjs",
     "cypress-merge": "mochawesome-merge ./integration-tests/screenshots/cypress_report*.json > ./integration-tests/screenshots/cypress.json",
     "cypress-generate": "marge -o ./integration-tests/screenshots/ -f cypress-report -t 'OpenShift Console Plugin Template Cypress Test Results' -p 'OpenShift Cypress Plugin Template Test Results' --showPassed false --assetsDir ./integration-tests/screenshots/cypress/assets ./integration-tests/screenshots/cypress.json",
     "cypress-postreport": "yarn cypress-merge && yarn cypress-generate",
-    "webpack": "node -r ts-node/register ./node_modules/.bin/webpack"
+    "webpack": "node -r ./scripts/node18-webpack-polyfills.cjs -r ts-node/register ./node_modules/.bin/webpack"
   },
   "devDependencies": {
     "@babel/core": "^7.29.0",
@@ -31,10 +33,8 @@
     "@openshift-console/dynamic-plugin-sdk-webpack": "4.20-latest",
     "@patternfly/react-core": "^6.2.2",
     "@patternfly/react-icons": "^6.2.2",
-    "@patternfly/react-table": "^6.2.2",
     "@types/node": "^22.0.0",
     "@types/react": "^17.0.37",
-    "@types/react-router-dom": "^5.3.3",
     "babel-loader": "^10.0.0",
     "copy-webpack-plugin": "^14.0.0",
     "css-loader": "^7.1.4",
@@ -47,7 +47,6 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.0.1",
     "globals": "^17.4.0",
-    "i18next": "^23.11.5",
     "i18next-parser": "^9.4.0",
     "mocha": "^10.2.0",
     "mocha-junit-reporter": "^2.2.1",
@@ -55,13 +54,8 @@
     "mochawesome-merge": "^4.3.0",
     "pluralize": "^8.0.0",
     "prettier": "^3.8.1",
-    "prettier-stylelint": "^0.4.2",
     "react": "^17.0.1",
     "react-dom": "^17.0.1",
-    "react-i18next": "^11.7.3",
-    "react-router": "5.3.x",
-    "react-router-dom": "5.3.x",
-    "react-router-dom-v5-compat": "^6.11.2",
     "style-loader": "^4.0.0",
     "stylelint": "^17.4.0",
     "stylelint-config-standard": "^40.0.0",
@@ -73,22 +67,39 @@
     "webpack-cli": "^6.0.1",
     "webpack-dev-server": "^5.2.3"
   },
+  "resolutions": {
+    "@openshift/dynamic-plugin-sdk-webpack": "4.0.2",
+    "webpack": "5.105.4"
+  },
   "consolePlugin": {
-    "name": "komsco-ai-console-plugin",
-    "version": "0.1.0",
-    "displayName": "KOMSCO AI Assistant",
-    "description": "KOMSCO AI assistant for OpenShift operations.",
+    "name": "cywell-aiops-console-plugin",
+    "version": "0.1.3",
+    "displayName": "AIOps",
+    "description": "AIOps Agentic Operator assistant for OpenShift operations.",
     "exposedModules": {
+      "AiopsAlertsPage": "./pages/AiopsAlertsPage",
       "AiopsAuditPage": "./pages/AiopsAuditPage",
       "AiopsDashboardPage": "./pages/AiopsDashboardPage",
+      "AiopsDocsPage": "./pages/AiopsDocsPage",
+      "AiopsEndpointsPage": "./pages/AiopsEndpointsPage",
       "AiopsExecutionRecordsPage": "./pages/AiopsExecutionRecordsPage",
       "AiopsPolicyPage": "./pages/AiopsPolicyPage",
+      "AiopsReportsPage": "./pages/AiopsReportsPage",
+      "AiopsServiceMapPage": "./pages/AiopsServiceMapPage",
+      "AIOpsFlags": "./hooks/aiopsFlags",
       "NullContextProvider": "./components/NullContextProvider",
-      "useAssistantOverlay": "./hooks/useAssistantOverlay"
+      "useAssistantOverlay": "./hooks/useAssistantOverlay",
+      "useOpenAIOps": "./hooks/useOpenAIOps"
     },
     "dependencies": {
       "@console/pluginAPI": "^4.20.0"
     }
   },
-  "packageManager": "yarn@4.13.0"
+  "packageManager": "yarn@4.13.0",
+  "dependencies": {
+    "lucide-react": "^0.468.0",
+    "react-markdown": "8.0.7",
+    "rehype-sanitize": "5.0.1",
+    "remark-gfm": "3.0.1"
+  }
 }
